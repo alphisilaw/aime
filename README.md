@@ -1,0 +1,156 @@
+# Aime
+
+装在电脑上的通用 AI Agent。自研桌面应用，界面与交互对齐 WorkBuddy，能力底座参考 DeepSeek Harness 的架构思想（工具注册、插件化装配），代码为本项目独立实现。
+
+## 形态
+
+- Windows 桌面应用（Electron + React + TypeScript）
+- 全部数据存本机：`%APPDATA%\aime\aime-data.json`
+- 安装包：`release/Aime-Setup-0.4.0.exe`（v0.4.0）
+
+## 功能
+
+| 模块 | 说明 |
+|---|---|
+| 任务 | 多任务并行，每任务独立上下文，侧栏实时状态；双击改名，空白任务不重复新建 |
+| 虚拟员工 | 独立 Agent 个体：岗位、工作说明书、技能、资料、专属空间与模型；可派活、停用/恢复、查看名下任务、删除 |
+| 助理 | 具名身份：职责、指令、绑定资料、专属模型 |
+| 专家技能连接器 | 可开关的工作方法，启用后进入每次对话的系统设定；支持从 SKILL.md 文件导入（含注入审查），长方法论走「技能目录 + load_skill 按需加载」路由，不撑爆上下文 |
+| 安全技能包 | 内置 5 个安全测试技能：渗透测试工作流 / Web 安全核查 / 代码安全审计 / 应急响应 / 基线核查（默认关闭，启用即生效，仅限授权目标使用） |
+| 定时任务 | 按日/周/定点自动开任务并执行 |
+| 资料库 | 导入本地文件或粘贴文本，参与检索 |
+| 空间 | 绑定本地目录，Agent 的文件与命令以此为工作目录 |
+| 附件 | 选择或拖入文件，文本类直接进上下文，随消息一起发送 |
+| 审批 | 执行前确认模式下，写文件 / 跑命令先弹窗确认，可逐次允许或本任务全允许；可选「分级审批」自动放行只读信息收集命令（ping、端口扫描、目录列举），口令爆破 / 漏洞利用等攻击性命令永远弹窗 |
+| 右侧预览 | 多标签预览：对话附件、路径链接、工具结果、资料库条目均可点开，写文件成功自动打开 |
+| 检索与分享 | Ctrl+F 搜任务与对话内容；一键复制当前对话 |
+
+### 预览能力
+
+| 类型 | 支持情况 |
+|---|---|
+| Markdown、纯文本、代码、日志、JSON、CSV | 完整渲染（Markdown 支持表格、引用、代码块） |
+| 图片（png/jpg/gif/webp/bmp/svg） | 内嵌显示，单文件 8MB 内 |
+| HTML | 沙箱 iframe 渲染，不执行外部脚本 |
+| PDF | Chromium 内置阅读器，翻页、缩放、搜索、打印可用，`aime-file://` 自定义协议直读，不落临时文件 |
+| Word（.docx） | docx-preview 按版面渲染（分页、表格、字体），面板窄时自动等比缩放；渲染失败降级 mammoth 取正文 |
+| Excel（.xlsx/.xlsm） | SheetJS 只读网格 + 虚拟滚动，多工作表切换，最多 2 万行 × 80 列 |
+| 老版 .doc、超大 Office、加密文件 | 面板内提示，改用「打开所在位置」交给系统程序 |
+
+## Agent 引擎
+
+主进程内自研，不依赖外部 agent 框架：
+
+- `src/main/llm.ts` — OpenAI 兼容 `/chat/completions` 流式解析（文本、推理内容、工具调用增量）
+- `src/main/tools.ts` — 工具注册表：`list_dir` / `read_file` / `write_file` / `search_files` / `run_command` / `load_skill` / `knowledge_search` / `memory_write` / `memory_recall`
+- `src/main/engine.ts` — 多轮工具调用循环、审批中断、上下文预算截断、系统提示词组装（助理人设 + 技能 + 记忆 + 空间）、事件流推送
+- `src/main/store.ts` — 原子写入的本地持久化
+
+## 开发
+
+```bash
+pnpm install
+pnpm dev          # 开发模式
+pnpm build        # 构建产物
+pnpm dist         # 打包 Windows 安装包
+```
+
+环境要求：Node ≥ 18，Windows。首次安装依赖后如 electron 二进制缺失，执行：
+
+```bash
+ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node node_modules/electron/install.js
+```
+
+## 打包说明
+
+当前 Windows 环境无法创建符号链接，electron-builder 解压 `winCodeSign` 会失败，故采用：
+
+1. `electron-builder --win nsis --config.win.signAndEditExecutable=false` 生成 `release/win-unpacked`
+2. 用 rcedit 写入图标与版本信息
+3. `electron-builder --prepackaged release/win-unpacked --win nsis` 生成安装包
+
+静默安装到 `C:\Program Files\Aime` 时注意：NSIS 的 `/D=` 不支持含空格的路径，需用短路径写法，并以管理员权限执行：
+
+```bash
+Aime-Setup-0.4.0.exe /S /D=C:\PROGRA~1\Aime
+```
+
+## 自测
+
+仓库内带 CDP 自动化探针（覆盖输入、发送、附件、审批、中止、增删改、各页面）：
+
+```bash
+# 先以调试端口启动应用
+Aime.exe --remote-debugging-port=9222
+node scripts/ui-probe2.mjs      # 全量功能回归（33 项）
+node scripts/probe-final.mjs    # 附件 / 中止 / 删除确认 / 重命名
+node scripts/probe-ime.mjs      # 输入法回车行为
+node scripts/probe-preview.mjs  # 右侧预览：类型识别 / 多标签 / 切换与关闭（10 项）
+node scripts/probe-office.mjs   # PDF / Word / Excel 预览（9 项）
+node scripts/probe-employees.mjs # 虚拟员工：创建 / 派活 / 停用 / 删除（14 项，含一次真实模型调用）
+node scripts/probe-secskills.mjs # 安全技能：内置包 / 注入审查 / 分级审批 / load_skill（10 项，含真实模型调用）
+```
+
+## 安全技能批量导入
+
+社区技能包本质是别人写的提示词，导入前会自动做注入审查（指令劫持、隐蔽执行、数据外传一律拦截）。两种方式：
+
+```bash
+# 方式一：界面导入 —— 技能页「导入技能」按钮，选择 .md 文件，审查结果预览后确认
+
+# 方式二：CLI 批量导入（先退出 Aime）
+node scripts/import-skills.mjs <本地目录|GitHub 仓库 URL> [--dry]
+#   支持 SKILL.md frontmatter（name/description），同名技能更新内容
+#   --dry 只预览不写盘；审查不通过的文件会被拒绝
+```
+
+技能文件格式（YAML frontmatter + 正文为方法论）：
+
+```markdown
+---
+name: 技能名称
+description: 一句话描述（用于技能目录路由）
+---
+命中场景时的工作方法全文……
+```
+
+审查规则见 `src/shared/skill-review.ts`；命令风险分级见 `src/shared/risk.ts`。
+
+## 使用安全技能的合规提示
+
+内置安全技能全部为本项目原创方法论，仅面向**已获书面授权**的测试目标；技能要求 Agent 在开始前确认授权范围、测试窗口与禁止动作，确认不了就停下询问。请勿用于未授权目标。
+
+Office 预览自测需要样例文件，先执行：
+
+```bash
+python scripts/make-fixtures.py "$TEMP/aime-fixtures"
+node -e "const X=require('xlsx');const wb=X.utils.book_new();X.utils.book_append_sheet(wb,X.utils.aoa_to_sheet([['业务系统','告警数'],['风险监测',128]]),'告警统计');X.writeFile(wb, process.env.TEMP + '/aime-fixtures/统计表.xlsx')"
+node scripts/probe-office.mjs "$TEMP/aime-fixtures"
+```
+
+## 已知边界
+
+- 安装包未做代码签名，首次运行 Windows SmartScreen 需点「仍要信任」
+- 非文本附件只传路径与大小，由模型按需用工具读取
+- 定时任务依赖应用常驻运行，退出后不会触发
+- 预览：单文件 8MB（Office 15MB）；PDF 扫描件无文字层，搜索与复制取不到字
+- Word 预览为近似版面：文本框、图表、公式、页眉页脚可能缺失，正式定稿请用 Word 打开核对
+- Excel 预览只读：公式显示文件缓存值，不重算；条件格式、图表、数据透视表不渲染
+
+## 目录
+
+```
+src/main       主进程：窗口、IPC、存储、Agent 引擎、定时调度
+src/preload    contextBridge 暴露的接口
+src/renderer   React 界面
+src/shared     主进程与界面共享的类型
+build          图标资源
+```
+
+## 免责声明
+
+本项目按「现状」提供，不含任何担保。内置安全技能仅面向已获书面授权的测试目标，使用者需自行确保遵守当地法律法规，因使用不当造成的后果由使用者承担。
+
+## 许可证
+
+[MIT](./LICENSE)
