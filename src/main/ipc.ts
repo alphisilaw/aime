@@ -4,8 +4,13 @@ import path from 'node:path'
 import { store } from './store'
 import { Engine } from './engine'
 import { uid } from './defaults'
-import type { Assistant, Attachment, Employee, EngineEvent, KnowledgeItem, Schedule, Settings, Skill, Space } from '../shared/types'
+import type {
+  Assistant, Attachment, Employee, EngineEvent, KnowledgeItem, PentestScope,
+  Schedule, Settings, Skill, Space
+} from '../shared/types'
 import { parseSkillMarkdown, reviewSkillContent } from '../shared/skill-review'
+import { checkScope, validateScope } from './scope-guard'
+import * as findings from './finding-store'
 
 let engine: Engine | null = null
 
@@ -218,6 +223,79 @@ export function registerIpc(): void {
       store.save()
       broadcastState()
     }
+  })
+
+  /** 校验单个目标是否在给定授权范围内（前端录入时预览用） */
+  ipcMain.handle('pentest:checkScope', (_e, input: { scope: PentestScope; target: string }) => {
+    return checkScope(input.scope, String(input.target || ''))
+  })
+
+  /** 校验授权范围表单是否合法 */
+  ipcMain.handle('pentest:validateScope', (_e, scope: PentestScope) => validateScope(scope))
+
+  /** 创建并启动一次渗透测试：建 task(mode=pentest) + run，然后交给 engine */
+  ipcMain.handle('pentest:create', (_e, input: { scope: PentestScope; title?: string }) => {
+    const scope = input.scope
+    const valid = validateScope(scope)
+    if (!valid.ok) return { ok: false, message: valid.message }
+    if (!engine) return { ok: false, message: '引擎未就绪' }
+    const title = input.title || `渗透测试 · ${scope.targets[0]}`
+    const task: import('../shared/types').Task = {
+      id: uid('t_'),
+      title,
+      mode: 'pentest',
+      spaceId: store.data.spaces[0]?.id,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      status: 'idle',
+      messages: []
+    }
+    store.data.tasks.unshift(task)
+    const run = findings.createRun({
+      taskId: task.id,
+      title,
+      scope,
+      reportDir: store.data.spaces[0]?.path || app.getPath('documents')
+    })
+    task.pentestRunId = run.id
+    store.save()
+    broadcastState()
+    // 首条指令：让模型从 scope 阶段开始，核对授权后推进
+    void engine.run(
+      task.id,
+      `开始一次授权渗透测试。授权范围已录入发现库，请先核对目标与排除项，用 scope_check 逐个验证后推进工作流。目标：${scope.targets.join('、')}`
+    )
+    return { ok: true, taskId: task.id, runId: run.id }
+  })
+
+  /** 续跑一个暂停的渗透任务 */
+  ipcMain.handle('pentest:resume', (_e, runId: string) => {
+    const run = findings.getRun(runId)
+    if (!run) return false
+    const task = store.data.tasks.find((t) => t.id === run.taskId)
+    if (!task || !engine) return false
+    findings.setStatus(runId, 'running')
+    if (task.status !== 'running') {
+      void engine.run(task.id, `继续渗透测试：当前阶段 ${run.stage}。从发现库读取已完成的资产与发现，继续执行本阶段任务，不要重复已做过的探测。`)
+    }
+    return true
+  })
+
+  /** 删除一次渗透运行（不删除对话任务，除非同时删除） */
+  ipcMain.handle('pentest:deleteRun', (_e, runId: string) => {
+    store.data.pentestRuns = store.data.pentestRuns.filter((r) => r.id !== runId)
+    store.save()
+    broadcastState()
+  })
+
+  /** 在系统默认程序打开报告文件 */
+  ipcMain.handle('pentest:openReport', (_e, runId: string) => {
+    const run = findings.getRun(runId)
+    if (run?.reportPath && fs.existsSync(run.reportPath)) {
+      void shell.openPath(run.reportPath)
+      return true
+    }
+    return false
   })
 
   ipcMain.handle('assistant:save', (_e, assistant: Assistant) => {

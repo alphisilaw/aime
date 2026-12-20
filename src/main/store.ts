@@ -35,6 +35,7 @@ class Store {
         skills,
         schedules: parsed.schedules ?? base.schedules,
         memories: parsed.memories ?? base.memories,
+        pentestRuns: parsed.pentestRuns ?? base.pentestRuns,
         settings: { ...base.settings, ...(parsed.settings ?? {}) }
       }
       return data

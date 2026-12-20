@@ -3,6 +3,7 @@ import path from 'node:path'
 import { exec } from 'node:child_process'
 import type { ToolSchema } from './llm'
 import { store } from './store'
+import { checkScope } from './scope-guard'
 
 const MAX_OUTPUT = 12000
 
@@ -285,6 +286,8 @@ function searchKnowledge(query: string): string {
 export interface ToolContext {
   cwd: string
   readonly: boolean
+  /** 渗透模式下的授权范围；存在时对网络类命令做硬护栏 */
+  scope?: import('../shared/types').PentestScope
 }
 
 export async function runTool(name: string, args: Record<string, any>, ctx: ToolContext): Promise<string> {
@@ -331,6 +334,14 @@ export async function runTool(name: string, args: Record<string, any>, ctx: Tool
       if (!command) return '缺少 command 参数'
       if (ctx.readonly) return '当前是只读模式，禁止执行命令。'
       if (DANGEROUS.some((re) => re.test(command))) return `已拦截危险命令：${command}`
+      // 渗透模式硬护栏：命令里出现的目标必须全部在授权范围内
+      if (ctx.scope) {
+        const targets = command.match(/https?:\/\/[^\s"'>]+|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-z0-9-]+\.)+[a-z]{2,}/gi) || []
+        for (const target of targets) {
+          const check = checkScope(ctx.scope, target)
+          if (!check.allowed) return `【Scope 拦截】命令中的目标 ${target} 越界：${check.reason}。该命令未执行。`
+        }
+      }
       const workdir = args.cwd && fs.existsSync(args.cwd) ? args.cwd : ctx.cwd
       const wrapped = process.platform === 'win32' ? `chcp 65001 >nul & ${command}` : command
       return await new Promise<string>((resolve) => {

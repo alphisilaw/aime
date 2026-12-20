@@ -1,6 +1,6 @@
 {
   "name": "aime",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Aime — 装在电脑上的通用 AI Agent",
   "main": "./out/main/index.js",
   "author": "Aime",
@@ -60,7 +60,8 @@
           ]
         }
       ],
-      "icon": "build/icon.ico"
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,

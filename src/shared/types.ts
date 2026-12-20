@@ -34,6 +34,9 @@ export interface Message {
 
 export type TaskStatus = 'idle' | 'running' | 'done' | 'error' | 'aborted'
 
+/** 任务模式：普通对话或渗透测试编排 */
+export type TaskMode = 'general' | 'pentest'
+
 export interface Task {
   id: string
   title: string
@@ -44,6 +47,88 @@ export interface Task {
   updatedAt: number
   status: TaskStatus
   messages: Message[]
+  /** 渗透测试模式标记，缺省视为 general */
+  mode?: TaskMode
+  /** 关联的渗透测试运行 ID */
+  pentestRunId?: string
+}
+
+/* ============ 渗透测试子系统 ============ */
+
+/** 授权范围：工具执行层的硬护栏，越界一律拒绝 */
+export interface PentestScope {
+  /** 允许的目标：域名、IP、CIDR、URL，支持通配符（*.example.com） */
+  targets: string[]
+  /** 排除的目标（优先级高于 targets） */
+  exclusions: string[]
+  /** 授权人/授权凭证编号 */
+  authorizedBy: string
+  /** 授权时间 ISO 字符串 */
+  authorizedAt: string
+  /** 测试时间窗口说明 */
+  window?: string
+  /** 禁止动作补充说明 */
+  forbidden?: string
+  /** 用户已确认仅测试自有/已授权目标 */
+  confirmed: boolean
+}
+
+/** 渗透阶段 */
+export type PentestStage = 'scope' | 'recon' | 'fingerprint' | 'discovery' | 'verify' | 'report'
+export const PENTEST_STAGES: PentestStage[] = ['scope', 'recon', 'fingerprint', 'discovery', 'verify', 'report']
+
+export const STAGE_LABEL: Record<PentestStage, string> = {
+  scope: '范围确认',
+  recon: '信息收集',
+  fingerprint: '指纹识别',
+  discovery: '漏洞发现',
+  verify: '证据验证',
+  report: '生成报告'
+}
+
+/** 发现严重级别 */
+export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info'
+/** 发现状态：候选需验证后才升级为确认 */
+export type FindingStatus = 'candidate' | 'confirmed' | 'false_positive'
+
+export interface Finding {
+  id: string
+  title: string
+  severity: FindingSeverity
+  status: FindingStatus
+  /** 目标 URL / 主机 / 端点 */
+  target: string
+  /** 漏洞类型（如 SSE 未授权、目录遍历） */
+  type: string
+  /** 发现依据与复现步骤 */
+  detail: string
+  /** 证据：请求/响应片段、截图路径等 */
+  evidence?: string
+  /** CVSS 3.1 向量与评分（可选） */
+  cvss?: { vector?: string; score?: number }
+  /** 所属阶段 */
+  stage: PentestStage
+  createdAt: number
+  updatedAt: number
+}
+
+/** 一次渗透运行：发现库 + 阶段状态，落盘支持断点续跑 */
+export interface PentestRun {
+  id: string
+  taskId: string
+  title: string
+  scope: PentestScope
+  stage: PentestStage
+  status: 'running' | 'paused' | 'done' | 'aborted'
+  findings: Finding[]
+  /** 收集到的资产（主机、服务、端点） */
+  assets: string[]
+  /** 阶段备注 / 每轮摘要 */
+  notes: string[]
+  /** 生成的报告路径 */
+  reportPath?: string
+  createdAt: number
+  updatedAt: number
 }
 
 export interface Assistant {
@@ -147,6 +232,7 @@ export interface AppData {
   schedules: Schedule[]
   memories: MemoryEntry[]
   settings: Settings
+  pentestRuns: PentestRun[]
 }
 
 export type EngineEvent =
@@ -160,6 +246,12 @@ export type EngineEvent =
   | { type: 'assistant.end'; taskId: string; messageId: string; usage?: Message['usage']; durationMs?: number; error?: string }
   | { type: 'task.updated'; taskId: string; title?: string }
   | { type: 'approval.request'; taskId: string; callId: string; tool: string; args: string }
+  /** 渗透阶段推进 */
+  | { type: 'pentest.stage'; taskId: string; runId: string; stage: PentestStage }
+  /** 发现库变更（新增/更新发现、资产） */
+  | { type: 'pentest.update'; taskId: string; runId: string }
+  /** 报告生成完成 */
+  | { type: 'pentest.report'; taskId: string; runId: string; path: string }
 
 export interface ApprovalRequest {
   taskId: string

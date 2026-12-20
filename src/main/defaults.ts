@@ -142,6 +142,7 @@ export function defaultData(documentsPath: string): AppData {
     skills: defaultSkills(),
     schedules: [],
     memories: [],
+    pentestRuns: [] as import('../shared/types').PentestRun[],
     settings: {
       provider: 'bailian',
       baseURL: DEFAULT_BASE_URL,

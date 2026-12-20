@@ -14,6 +14,7 @@ import SchedulesPage from './pages/SchedulesPage'
 import LibraryPage from './pages/LibraryPage'
 import MorePage from './pages/MorePage'
 import SettingsPage from './pages/SettingsPage'
+import PentestPage from './pages/PentestPage'
 import { AimeMark, PanelRightIcon, SearchIcon, ShareIcon } from './components/Icons'
 
 export default function App() {
@@ -126,6 +127,7 @@ export default function App() {
           </div>
         )}
 
+        {view === 'pentest' && <PentestPage />}
         {view === 'assistants' && <AssistantsPage />}
         {view === 'employees' && <EmployeesPage />}
         {view === 'skills' && <SkillsPage />}

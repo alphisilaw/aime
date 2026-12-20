@@ -40,6 +40,15 @@ const api = {
   saveSettings: (settings: unknown) => ipcRenderer.invoke('settings:save', settings),
   testSettings: (settings: unknown) => ipcRenderer.invoke('settings:test', settings),
 
+  pentestCheckScope: (input: { scope: unknown; target: string }) =>
+    ipcRenderer.invoke('pentest:checkScope', input),
+  pentestValidateScope: (scope: unknown) => ipcRenderer.invoke('pentest:validateScope', scope),
+  pentestCreate: (input: { scope: unknown; title?: string }) =>
+    ipcRenderer.invoke('pentest:create', input),
+  pentestResume: (runId: string) => ipcRenderer.invoke('pentest:resume', runId),
+  pentestDeleteRun: (runId: string) => ipcRenderer.invoke('pentest:deleteRun', runId),
+  pentestOpenReport: (runId: string) => ipcRenderer.invoke('pentest:openReport', runId),
+
   openPath: (target: string) => ipcRenderer.invoke('shell:openPath', target),
   showItem: (target: string) => ipcRenderer.invoke('shell:showItem', target),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),

@@ -12,11 +12,13 @@ import {
   MoreIcon,
   PlusIcon,
   SettingsIcon,
+  ShieldIcon,
   SkillIcon,
   TrashIcon
 } from './Icons'
 
 const NAV: { key: View; label: string; icon: typeof AssistantIcon; badge?: string }[] = [
+  { key: 'pentest', label: '渗透测试', icon: ShieldIcon, badge: 'BETA' },
   { key: 'employees', label: '虚拟员工', icon: EmployeeIcon, badge: 'NEW' },
   { key: 'assistants', label: '助理', icon: AssistantIcon, badge: 'BETA' },
   { key: 'skills', label: '专家技能连接器', icon: SkillIcon },

@@ -6,6 +6,7 @@ import type {
   EngineEvent,
   KnowledgeItem,
   Message,
+  PentestScope,
   PreviewPayload,
   Schedule,
   Settings,
@@ -54,6 +55,14 @@ declare global {
       deleteSpace: (id: string) => Promise<void>
       saveSettings: (settings: Partial<Settings>) => Promise<Settings>
       testSettings: (settings: Partial<Settings>) => Promise<{ ok: boolean; message: string }>
+      pentestCheckScope: (input: { scope: PentestScope; target: string }) =>
+        Promise<{ allowed: boolean; reason: string; matched?: string }>
+      pentestValidateScope: (scope: PentestScope) => Promise<{ ok: boolean; message: string }>
+      pentestCreate: (input: { scope: PentestScope; title?: string }) =>
+        Promise<{ ok: boolean; message?: string; taskId?: string; runId?: string }>
+      pentestResume: (runId: string) => Promise<boolean>
+      pentestDeleteRun: (runId: string) => Promise<void>
+      pentestOpenReport: (runId: string) => Promise<boolean>
       openPath: (target: string) => Promise<void>
       showItem: (target: string) => Promise<void>
       openExternal: (url: string) => Promise<void>

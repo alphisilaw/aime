@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { AppData, ApprovalRequest, EngineEvent, Message, PreviewKind, Task } from '../../shared/types'
 
-export type View = 'task' | 'assistants' | 'employees' | 'skills' | 'schedules' | 'library' | 'more' | 'settings'
+export type View = 'task' | 'pentest' | 'assistants' | 'employees' | 'skills' | 'schedules' | 'library' | 'more' | 'settings'
 
 export interface ConfirmState {
   title: string
@@ -261,6 +261,16 @@ export const useApp = create<State>((set, get) => ({
               args: event.args
             }
           }
+        case 'pentest.stage':
+        case 'pentest.update':
+        case 'pentest.report': {
+          // 发现库/阶段/报告在主进程落盘，异步重新拉取以保证 UI 与磁盘一致
+          void window.aime.getState().then((next) => set({ data: normalize(next) }))
+          if (event.type === 'pentest.report') {
+            useApp.getState().showToast('渗透测试报告已生成')
+          }
+          return state
+        }
         default:
           return state
       }
