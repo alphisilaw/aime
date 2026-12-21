@@ -7,6 +7,15 @@ import { broadcastState, createEngine, registerIpc } from './ipc'
 
 const isDev = !app.isPackaged
 
+// 无 GPU / 沙箱环境（如 CI、自动化探针）下禁用硬件加速，避免 GPU 进程崩溃导致应用退出。
+// 通过 AIME_DISABLE_GPU=1 开启，对正常运行无影响。
+if (process.env.AIME_DISABLE_GPU === '1') {
+  app.disableHardwareAcceleration()
+  app.commandLine.appendSwitch('disable-gpu')
+  app.commandLine.appendSwitch('disable-software-rasterizer')
+  app.commandLine.appendSwitch('no-sandbox')
+}
+
 // 本地文件预览通道：PDF 由 Chromium 内置阅读器加载，必须走安全的自定义协议
 protocol.registerSchemesAsPrivileged([
   {

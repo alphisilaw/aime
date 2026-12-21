@@ -1,5 +1,8 @@
 import path from 'node:path'
-import type { Finding, FindingSeverity, PentestRun, PentestStage } from '../shared/types'
+import type {
+  Finding, FindingSeverity, PentestRun, PentestStage,
+  PentestToolCall, PentestTodo, RetestRecord
+} from '../shared/types'
 import { PENTEST_STAGES } from '../shared/types'
 import { store } from './store'
 import { uid } from './defaults'
@@ -28,6 +31,8 @@ export function createRun(input: {
     findings: [],
     assets: [],
     notes: [],
+    toolCalls: [],
+    todos: [],
     reportPath: input.reportDir
       ? path.join(input.reportDir, `渗透测试报告_${stamp}.md`)
       : undefined,
@@ -80,6 +85,11 @@ export interface FindingInput {
   detail: string
   evidence?: string
   cvss?: Finding['cvss']
+  sourceTool?: string
+  toolCallId?: string
+  rawRequest?: string
+  rawResponse?: string
+  rootCauseKey?: string
   stage: PentestStage
 }
 
@@ -101,6 +111,11 @@ export function upsertFinding(runId: string, input: FindingInput): Finding | und
     finding.detail = input.detail
     finding.evidence = input.evidence ?? finding.evidence
     finding.cvss = input.cvss ?? finding.cvss
+    finding.sourceTool = input.sourceTool ?? finding.sourceTool
+    finding.toolCallId = input.toolCallId ?? finding.toolCallId
+    finding.rawRequest = input.rawRequest ?? finding.rawRequest
+    finding.rawResponse = input.rawResponse ?? finding.rawResponse
+    finding.rootCauseKey = input.rootCauseKey ?? finding.rootCauseKey
     finding.stage = input.stage
     finding.updatedAt = now
   } else {
@@ -114,6 +129,11 @@ export function upsertFinding(runId: string, input: FindingInput): Finding | und
       detail: input.detail,
       evidence: input.evidence,
       cvss: input.cvss,
+      sourceTool: input.sourceTool,
+      toolCallId: input.toolCallId,
+      rawRequest: input.rawRequest,
+      rawResponse: input.rawResponse,
+      rootCauseKey: input.rootCauseKey,
       stage: input.stage,
       createdAt: now,
       updatedAt: now
@@ -181,4 +201,123 @@ export function reportData(runId: string): PentestRun | undefined {
     ...run,
     findings: run.findings.filter((f) => f.status === 'confirmed')
   }
+}
+
+/* ============ 证据溯源 ============ */
+
+/** 记录一次渗透工具调用（保留最近 200 条） */
+export function recordToolCall(runId: string, call: PentestToolCall): void {
+  const run = getRun(runId)
+  if (!run) return
+  run.toolCalls.push(call)
+  if (run.toolCalls.length > 200) run.toolCalls = run.toolCalls.slice(-200)
+  touch(run)
+}
+
+/** PentestToolCall 的对外别名，供 engine 引用 */
+export type PentestToolCallInfo = PentestToolCall
+
+/** 校验 toolCallId 是否对应一次成功的真实调用 */
+export function verifyToolCall(runId: string, toolCallId: string): PentestToolCall | undefined {
+  const run = getRun(runId)
+  if (!run || !toolCallId) return undefined
+  return run.toolCalls.find((c) => c.id === toolCallId && c.ok)
+}
+
+/* ============ 漏洞去重 ============ */
+
+/**
+ * 按 rootCauseKey 合并重复发现：同根因的多条保留一条主记录，其余 ID 写入 mergedFrom。
+ * 保留所有原始内容（标题/证据/严重级别）不覆盖主记录，仅登记来源。
+ */
+export function dedupeFindings(runId: string): { merged: number; groups: number } {
+  const run = getRun(runId)
+  if (!run) return { merged: 0, groups: 0 }
+  const groups = new Map<string, Finding[]>()
+  for (const f of run.findings) {
+    const key = (f.rootCauseKey || '').trim()
+    if (!key) continue
+    const arr = groups.get(key) || []
+    arr.push(f)
+    groups.set(key, arr)
+  }
+  let merged = 0
+  let groupCount = 0
+  for (const [, arr] of groups) {
+    if (arr.length < 2) continue
+    groupCount++
+    // 主记录：优先已确认、其次严重级别高、其次最早创建
+    const sevRank: Record<string, number> = { critical: 5, high: 4, medium: 3, low: 2, info: 1 }
+    const primary = [...arr].sort((a, b) => {
+      const sa = a.status === 'confirmed' ? 1 : 0
+      const sb = b.status === 'confirmed' ? 1 : 0
+      if (sa !== sb) return sb - sa
+      const va = sevRank[a.severity] || 0
+      const vb = sevRank[b.severity] || 0
+      if (va !== vb) return vb - va
+      return a.createdAt - b.createdAt
+    })[0]
+    const members = arr.filter((f) => f.id !== primary.id)
+    primary.mergedFrom = Array.from(new Set([...(primary.mergedFrom || []), ...members.map((f) => f.id)]))
+    run.findings = run.findings.filter((f) => !members.some((m) => m.id === f.id))
+    merged += members.length
+    primary.updatedAt = Date.now()
+  }
+  if (merged > 0) touch(run)
+  return { merged, groups: groupCount }
+}
+
+/* ============ 复测闭环 ============ */
+
+export function setRetest(runId: string, findingId: string, retest: RetestRecord): Finding | undefined {
+  const run = getRun(runId)
+  if (!run) return undefined
+  const f = run.findings.find((x) => x.id === findingId)
+  if (!f) return undefined
+  f.retest = retest
+  // 复测判定为已修复时，自动把发现状态标记为已修复（证据保留）
+  if (retest.verdict === 'fixed') f.status = 'false_positive'
+  f.updatedAt = Date.now()
+  touch(run)
+  return f
+}
+
+/* ============ 串行任务清单 ============ */
+
+export function addTodo(runId: string, input: { text: string; dependsOn?: string[]; stage?: PentestStage }): PentestTodo | undefined {
+  const run = getRun(runId)
+  if (!run) return undefined
+  const todo: PentestTodo = {
+    id: `todo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    text: String(input.text || '').trim() || '未命名任务',
+    dependsOn: (input.dependsOn || []).filter(Boolean),
+    status: 'pending',
+    stage: input.stage || run.stage,
+    createdAt: Date.now()
+  }
+  run.todos.push(todo)
+  touch(run)
+  return todo
+}
+
+export function updateTodo(runId: string, todoId: string, status: PentestTodo['status']): PentestTodo | undefined {
+  const run = getRun(runId)
+  if (!run) return undefined
+  const todo = run.todos.find((t) => t.id === todoId)
+  if (!todo) return undefined
+  todo.status = status
+  touch(run)
+  return todo
+}
+
+export function todoDigest(runId: string): string {
+  const run = getRun(runId)
+  if (!run || run.todos.length === 0) return '（无任务清单）'
+  const label: Record<PentestTodo['status'], string> = {
+    pending: '待办', doing: '进行中', done: '完成', blocked: '阻塞'
+  }
+  return run.todos.map((t) => {
+    const dep = t.dependsOn.length ? `（依赖 ${t.dependsOn.join('、')}）` : ''
+    return `- [${label[t.status]}] ${t.text}${dep}`
+  }).join('\n')
 }

@@ -1999,3 +1999,18 @@ textarea {
 .pt-evidence { font-family: var(--mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; background: var(--bg-subtle); padding: 8px; border-radius: var(--radius-sm); margin-top: 7px; max-height: 180px; overflow: auto; }
 .pt-notes { font-size: 11.5px; color: var(--text-2); line-height: 1.7; background: var(--bg-subtle); padding: 8px 10px; border-radius: var(--radius-sm); }
 .pt-report-path { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--green); margin-top: 12px; word-break: break-all; }
+.pt-merged-tag { font-size: 10px; padding: 1px 6px; border-radius: 8px; background: rgba(120,120,160,.14); color: var(--text-2); }
+.pt-finding-foot { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
+.pt-finding-extra { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.pt-provenance { font-family: var(--mono); font-size: 11px; line-height: 1.6; color: var(--text-2); background: var(--bg-subtle); padding: 7px 9px; border-radius: var(--radius-sm); }
+.pt-retest-tag { font-size: 10.5px; padding: 1px 7px; border-radius: 8px; background: var(--bg-subtle); color: var(--text-2); }
+.pt-retest-tag.still_reproducible { background: rgba(214,64,64,.12); color: var(--red); }
+.pt-retest-tag.fixed { background: rgba(31,157,99,.12); color: var(--green); }
+.pt-retest-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.pt-todos { display: flex; flex-direction: column; gap: 4px; }
+.pt-todo { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--text-2); padding: 4px 8px; background: var(--bg-subtle); border-radius: var(--radius-sm); }
+.pt-todo-dot { font-family: var(--mono); color: var(--text-3); }
+.pt-todo.done .pt-todo-dot { color: var(--green); }
+.pt-todo.doing .pt-todo-dot { color: var(--blue); }
+.pt-todo.blocked .pt-todo-dot { color: var(--red); }
+.pt-todo-dep { margin-left: auto; font-size: 10px; color: var(--text-3); }

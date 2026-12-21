@@ -63,6 +63,13 @@ declare global {
       pentestResume: (runId: string) => Promise<boolean>
       pentestDeleteRun: (runId: string) => Promise<void>
       pentestOpenReport: (runId: string) => Promise<boolean>
+      pentestSetRetest: (input: {
+        runId: string
+        findingId: string
+        verdict: 'still_reproducible' | 'fixed' | 'inconclusive'
+        note?: string
+        evidence?: string
+      }) => Promise<{ ok: boolean; message?: string; status?: string }>
       openPath: (target: string) => Promise<void>
       showItem: (target: string) => Promise<void>
       openExternal: (url: string) => Promise<void>

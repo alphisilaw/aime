@@ -1,4 +1,9 @@
+import dns from 'node:dns'
+import { promisify } from 'node:util'
 import type { PentestScope } from '../shared/types'
+
+const resolve4 = promisify(dns.resolve4)
+const resolve6 = promisify(dns.resolve6)
 
 /**
  * Scope 硬护栏：判断目标是否在授权范围内。
@@ -99,6 +104,100 @@ export function checkScope(scope: PentestScope, target: string): ScopeCheck {
     allowed: false,
     reason: `目标 ${host} 不在授权范围内。授权目标：${(scope.targets || []).join('、') || '（空）'}`
   }
+}
+
+/** 是否为 IP 字面量（IPv4 / IPv6） */
+export function isIpLiteral(host: string): boolean {
+  const h = host.trim()
+  return ipToInt(h) !== null || /^\[?[0-9a-f:]+:?\]?$/i.test(h) && h.includes(':')
+}
+
+/** 是否为私网 / 回环 / 链路本地 / 保留地址（含 IPv4-mapped IPv6） */
+export function isPrivateIp(ip: string): boolean {
+  const raw = ip.trim().replace(/^\[|\]$/g, '')
+  // IPv4-mapped IPv6，如 ::ffff:127.0.0.1
+  const mapped = raw.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)
+  const v4 = mapped ? mapped[1] : /^(\d+\.\d+\.\d+\.\d+)$/.exec(raw)?.[1]
+  if (v4) {
+    const n = ipToInt(v4)
+    if (n === null) return true
+    const a = (n >>> 24) & 255
+    const b = (n >>> 16) & 255
+    if (a === 10) return true                       // 10.0.0.0/8
+    if (a === 127) return true                      // 127.0.0.0/8 回环
+    if (a === 172 && b >= 16 && b <= 31) return true // 172.16.0.0/12
+    if (a === 192 && b === 168) return true         // 192.168.0.0/16
+    if (a === 169 && b === 254) return true         // 169.254.0.0/16 链路本地
+    if (a === 0) return true                        // 0.0.0.0/8
+    if (a === 100 && b >= 64 && b <= 127) return true // CGNAT 100.64/10
+    if (a === 192 && b === 0) return true           // 192.0.0.0/24
+    if (a === 198 && (b === 18 || b === 19)) return true // 基准测试
+    if (a >= 224) return true                       // 组播 / 保留
+    return false
+  }
+  // IPv6：回环 ::1、链路本地 fe80::、唯一本地 fc00::/7、未指定 ::、IPv4-mapped 已处理
+  const low = raw.toLowerCase()
+  if (low === '::' || low === '::1') return true
+  if (/^f[cd]/.test(low)) return true
+  if (/^fe[89ab]/.test(low)) return true
+  // 其他 IPv6 全局单播，保守视为公网但需解析核对
+  return false
+}
+
+/**
+ * 带 DNS 解析的深度范围校验（异步）。
+ * 在字面 checkScope 通过后，解析域名得到的每个 IP 也必须落在授权范围内。
+ * 目的：防止「授权域名被解析到内网/回环 IP」的 DNS rebinding 与 SSRF 绕过。
+ *
+ * 判定策略：
+ *  - 目标是 IP 字面量：私有/保留 IP 只有在被显式授权时才放行（本地靶标场景）。
+ *  - 目标是域名：字面通过后解析其 A/AAAA，每个解析结果都必须通过 checkScope；
+ *    解析失败（DNS 不可用）时降级为字面结果，不阻断正常测试。
+ */
+export async function checkScopeResolved(scope: PentestScope, target: string): Promise<ScopeCheck> {
+  const basic = checkScope(scope, target)
+  if (!basic.allowed) return basic
+
+  const host = extractHost(target)
+  if (!host) return basic
+
+  // IP 字面量：私有/保留地址需显式授权
+  if (isIpLiteral(host) && isPrivateIp(host)) {
+    const ipCheck = checkScope(scope, host)
+    if (!ipCheck.allowed) {
+      return {
+        allowed: false,
+        reason: `目标 ${host} 是私有/保留地址，需显式列入授权目标才可探测（当前授权：${(scope.targets || []).join('、') || '空'}）`
+      }
+    }
+  }
+
+  // 域名：解析出的每个 IP 都必须在授权范围内（防 DNS rebinding）
+  if (!isIpLiteral(host)) {
+    let addresses: string[] = []
+    try {
+      const v4 = await resolve4(host)
+      addresses = addresses.concat(v4)
+    } catch { /* DNS 不可用时降级 */ }
+    try {
+      const v6 = await resolve6(host)
+      addresses = addresses.concat(v6)
+    } catch { /* DNS 不可用时降级 */ }
+
+    for (const ip of addresses) {
+      if (isPrivateIp(ip)) {
+        const ipCheck = checkScope(scope, ip)
+        if (!ipCheck.allowed) {
+          return {
+            allowed: false,
+            reason: `目标 ${host} 解析到私有/保留地址 ${ip}，但该 IP 未在授权范围内，已拒绝（疑似 DNS rebinding / SSRF）`
+          }
+        }
+      }
+    }
+  }
+
+  return basic
 }
 
 /** 校验 scope 本身是否合法（保存时调用） */

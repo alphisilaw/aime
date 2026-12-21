@@ -14,7 +14,10 @@ const PENTEST_MAX_STEPS = 20
 const APPROVAL_TIMEOUT = 5 * 60 * 1000
 
 /** 渗透模式发现类/阶段类工具，由引擎直接处理（不落 shell） */
-const PENTEST_MANAGED_TOOLS = new Set(['record_finding', 'record_asset', 'get_findings', 'advance_stage'])
+const PENTEST_MANAGED_TOOLS = new Set([
+  'record_finding', 'record_asset', 'get_findings', 'advance_stage',
+  'add_todo', 'update_todo', 'dedupe_findings', 'set_retest'
+])
 
 /** 需要用户确认的工具（默认权限模式下） */
 const NEEDS_APPROVAL = new Set(['write_file', 'run_command'])
@@ -35,7 +38,9 @@ function buildPentestPrompt(task: Task): string {
   parts.push('3. 发现只能先记为 candidate（候选）；必须用 http_probe 复现、拿到真实请求/响应证据后，才能升级为 confirmed（确认）。')
   parts.push('4. 绝不编造发现、证据或响应。请求失败就如实记录失败，不得杜撰漏洞。')
   parts.push('5. 每个阶段完成产出后调用 advance_stage 推进，不要跳阶段，不要在一轮里做完所有阶段。')
-  parts.push('6. 用简体中文，结论先行，不写场面话。')
+  parts.push('6. 证据溯源：每条 confirmed 发现必须填写 sourceTool 与 toolCallId（来自刚刚执行探针时工具返回里的 callId），并尽量附带 rawRequest/rawResponse。无法追溯到真实工具调用的发现只能停留在 candidate。')
+  parts.push('7. 复杂攻击链用 add_todo 拆解为串行任务并声明依赖，完成后用 update_todo 标记；报告前调用 dedupe_findings 按相同 rootCauseKey 合并重复发现。')
+  parts.push('8. 用简体中文，结论先行，不写场面话。')
 
   if (run) {
     parts.push('')
@@ -51,6 +56,9 @@ function buildPentestPrompt(task: Task): string {
     parts.push('【当前工作流状态】')
     parts.push(`当前阶段：${run.stage}（${STAGE_LABEL[run.stage]}）`)
     parts.push(findings.digest(run.id))
+    parts.push('')
+    parts.push('【串行任务清单】')
+    parts.push(findings.todoDigest(run.id))
 
     const stageGuides: Record<PentestStage, string> = {
       scope: '本阶段：核对授权范围。确认目标清单与排除项，用 scope_check 验证每个目标，然后推进到 recon。',
@@ -58,7 +66,7 @@ function buildPentestPrompt(task: Task): string {
       fingerprint: '本阶段：指纹识别。用 tech_fingerprint 识别每个存活服务的技术栈、框架、服务器与缺失的安全响应头。据此判断可能的攻击面。',
       discovery: '本阶段：漏洞发现。基于指纹，用 dir_probe 探测暴露路径、http_probe 检查敏感端点与响应头配置。发现的问题记为 candidate，写明依据。',
       verify: '本阶段：证据验证。逐条复现 candidate 发现：用 http_probe 重放请求，拿到真实响应作为 evidence，确认后升级为 confirmed。无法复现的标记为误报或不升级。',
-      report: '本阶段：生成报告。只汇总 confirmed 发现，按严重级别排序，写明复现步骤、证据与修复建议。把完整报告写入报告文件路径。'
+      report: '本阶段：生成报告。先调用 dedupe_findings 合并同根因重复发现。只汇总 confirmed 发现，按严重级别排序，写明复现步骤、证据（含 toolCallId 溯源）与修复建议。把完整报告写入报告文件路径。'
     }
     parts.push('')
     parts.push('【本阶段任务】')
@@ -298,6 +306,19 @@ export class Engine {
         if (status === 'confirmed' && !String(args.evidence ?? '').trim()) {
           return '拒绝确认：status=confirmed 必须提供 evidence（真实请求/响应证据）。请先用 http_probe 复现取证。'
         }
+        // 工具溯源门禁：确认必须绑定到一次真实的探针调用
+        const sourceTool = args.sourceTool ? String(args.sourceTool) : undefined
+        const toolCallId = args.toolCallId ? String(args.toolCallId) : undefined
+        if (status === 'confirmed' && !toolCallId) {
+          return '拒绝确认：status=confirmed 必须提供 toolCallId（来自探针返回里的 [toolCallId: xxx]）。无法追溯到真实调用的发现只能记为 candidate。'
+        }
+        let verifiedCall: findings.PentestToolCallInfo | undefined
+        if (status === 'confirmed' && toolCallId) {
+          verifiedCall = findings.verifyToolCall(runId, toolCallId)
+          if (!verifiedCall) {
+            return `拒绝确认：toolCallId=${toolCallId} 未对应任何成功的探针调用。请重新执行 http_probe 并用其返回的 callId。`
+          }
+        }
         const f = findings.upsertFinding(runId, {
           title: String(args.title ?? '未命名发现'),
           severity: sev,
@@ -309,7 +330,12 @@ export class Engine {
           stage: (args.stage || findings.getRun(runId)?.stage || 'recon') as PentestStage,
           cvss: args.cvssScore
             ? { score: Number(args.cvssScore), vector: args.cvssVector ? String(args.cvssVector) : undefined }
-            : undefined
+            : undefined,
+          sourceTool: sourceTool || verifiedCall?.name,
+          toolCallId: toolCallId,
+          rawRequest: args.rawRequest ? String(args.rawRequest) : undefined,
+          rawResponse: args.rawResponse ? String(args.rawResponse) : verifiedCall?.result,
+          rootCauseKey: args.rootCauseKey ? String(args.rootCauseKey) : undefined
         })
         this.emit({ type: 'pentest.update', taskId, runId })
         store.save()
@@ -333,6 +359,31 @@ export class Engine {
         this.emit({ type: 'pentest.stage', taskId, runId, stage: target })
         store.save()
         return `阶段已推进：${STAGE_LABEL[run.stage]} → ${STAGE_LABEL[target]}。请开始 ${STAGE_LABEL[target]} 工作。`
+      }
+      case 'add_todo': {
+        const text = String(args.text ?? '').trim()
+        const dependsOn = Array.isArray(args.dependsOn) ? args.dependsOn.map(String) : []
+        const todo = findings.addTodo(runId, { text, dependsOn })
+        this.emit({ type: 'pentest.update', taskId, runId })
+        return todo ? `已加入任务清单：${todo.text}（id=${todo.id}${dependsOn.length ? `，依赖 ${dependsOn.join('、')}` : ''}）` : '任务清单写入失败'
+      }
+      case 'update_todo': {
+        const id = String(args.id ?? '')
+        const status = String(args.status ?? 'pending') as import('../shared/types').PentestTodo['status']
+        const valid: Array<typeof status> = ['pending', 'doing', 'done', 'blocked']
+        if (!valid.includes(status)) return `未知任务状态：${status}`
+        const todo = findings.updateTodo(runId, id, status)
+        this.emit({ type: 'pentest.update', taskId, runId })
+        return todo ? `任务状态已更新：${todo.text} → ${status}` : `找不到任务：${id}`
+      }
+      case 'dedupe_findings': {
+        const result = findings.dedupeFindings(runId)
+        this.emit({ type: 'pentest.update', taskId, runId })
+        return `去重完成：${result.groups} 组同根因发现，合并 ${result.merged} 条。主记录保留全部原始证据与 mergedFrom 溯源。`
+      }
+      case 'set_retest': {
+        // 复测结果由前端 IPC 写入，这里仅提示模型走前端入口
+        return '复测由渗透页面的「复测」按钮发起。请在前端对目标发现执行复测，不要在此工具中伪造结论。'
       }
       default:
         return `未知的渗透管理工具：${name}`
@@ -479,6 +530,16 @@ export class Engine {
                   stage: findings.getRun(runId)?.stage || 'recon'
                 })
                 output = pr.handled ? pr.output || '工具已执行（无返回内容）' : `未知渗透工具：${call.name}`
+                // 证据溯源：记录本次真实调用，并把 callId 反馈给模型供 confirmed 引用
+                findings.recordToolCall(runId, {
+                  id: call.id,
+                  name: call.name,
+                  args: call.arguments || '{}',
+                  result: output,
+                  ok: true,
+                  at: now()
+                })
+                output += `\n\n[toolCallId: ${call.id}]`
               } else {
                 // ===== 通用工具（含 run_command）=====
                 let needsApproval = settings.permission === 'default' && NEEDS_APPROVAL.has(call.name)

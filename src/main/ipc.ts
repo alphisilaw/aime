@@ -288,6 +288,25 @@ export function registerIpc(): void {
     broadcastState()
   })
 
+  /** 登记一条发现的复测结论（人工复测闭环） */
+  ipcMain.handle('pentest:setRetest', (
+    _e,
+    input: { runId: string; findingId: string; verdict: 'still_reproducible' | 'fixed' | 'inconclusive'; note?: string; evidence?: string }
+  ) => {
+    const valid = ['still_reproducible', 'fixed', 'inconclusive']
+    if (!valid.includes(input.verdict)) return { ok: false, message: '未知复测结论' }
+    const f = findings.setRetest(input.runId, input.findingId, {
+      verdict: input.verdict,
+      note: String(input.note ?? '').trim(),
+      evidence: input.evidence ? String(input.evidence) : undefined,
+      testedAt: Date.now()
+    })
+    if (!f) return { ok: false, message: '找不到该发现' }
+    store.save()
+    broadcastState()
+    return { ok: true, status: f.status }
+  })
+
   /** 在系统默认程序打开报告文件 */
   ipcMain.handle('pentest:openReport', (_e, runId: string) => {
     const run = findings.getRun(runId)

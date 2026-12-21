@@ -106,10 +106,42 @@ export interface Finding {
   evidence?: string
   /** CVSS 3.1 向量与评分（可选） */
   cvss?: { vector?: string; score?: number }
+  /** 工具溯源：这条发现来自哪次真实工具调用 */
+  sourceTool?: string
+  /** 该工具调用的 ID（对应 PentestRun.toolCalls） */
+  toolCallId?: string
+  /** 原始请求证据 */
+  rawRequest?: string
+  /** 原始响应证据 */
+  rawResponse?: string
+  /** 根因指纹：用于去重，相同根因的发现合并到一条主记录 */
+  rootCauseKey?: string
+  /** 被合并进本条主记录的原始发现 ID（去重后保留溯源） */
+  mergedFrom?: string[]
+  /** 复测记录 */
+  retest?: RetestRecord
   /** 所属阶段 */
   stage: PentestStage
   createdAt: number
   updatedAt: number
+}
+
+/** 复测记录：验证已确认发现是否仍可复现 */
+export interface RetestRecord {
+  verdict: 'still_reproducible' | 'fixed' | 'inconclusive'
+  note: string
+  evidence?: string
+  testedAt: number
+}
+
+/** 工具调用留痕：confirmed 发现必须能追溯到一次真实调用 */
+export interface PentestToolCall {
+  id: string
+  name: string
+  args: string
+  result: string
+  ok: boolean
+  at: number
 }
 
 /** 一次渗透运行：发现库 + 阶段状态，落盘支持断点续跑 */
@@ -125,10 +157,25 @@ export interface PentestRun {
   assets: string[]
   /** 阶段备注 / 每轮摘要 */
   notes: string[]
+  /** 工具调用留痕（供证据溯源；只保留最近 200 条） */
+  toolCalls: PentestToolCall[]
+  /** 串行任务清单：记录攻击链的依赖关系与完成状态 */
+  todos: PentestTodo[]
   /** 生成的报告路径 */
   reportPath?: string
   createdAt: number
   updatedAt: number
+}
+
+/** 任务清单项：支持依赖，用于表达攻击链顺序 */
+export interface PentestTodo {
+  id: string
+  text: string
+  /** 依赖的 todo id，全部 done 后本项才可执行 */
+  dependsOn: string[]
+  status: 'pending' | 'doing' | 'done' | 'blocked'
+  stage: PentestStage
+  createdAt: number
 }
 
 export interface Assistant {

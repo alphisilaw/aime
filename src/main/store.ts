@@ -35,7 +35,15 @@ class Store {
         skills,
         schedules: parsed.schedules ?? base.schedules,
         memories: parsed.memories ?? base.memories,
-        pentestRuns: parsed.pentestRuns ?? base.pentestRuns,
+        // 0.6.0 迁移：为旧的渗透运行补齐 toolCalls/todos 字段，避免历史数据缺字段导致崩溃
+        pentestRuns: (parsed.pentestRuns ?? base.pentestRuns).map((r: any) => ({
+          ...r,
+          toolCalls: Array.isArray(r.toolCalls) ? r.toolCalls : [],
+          todos: Array.isArray(r.todos) ? r.todos : [],
+          findings: Array.isArray(r.findings)
+            ? r.findings.map((f: any) => ({ ...f, mergedFrom: Array.isArray(f.mergedFrom) ? f.mergedFrom : [] }))
+            : []
+        })),
         settings: { ...base.settings, ...(parsed.settings ?? {}) }
       }
       return data

@@ -48,6 +48,13 @@ const api = {
   pentestResume: (runId: string) => ipcRenderer.invoke('pentest:resume', runId),
   pentestDeleteRun: (runId: string) => ipcRenderer.invoke('pentest:deleteRun', runId),
   pentestOpenReport: (runId: string) => ipcRenderer.invoke('pentest:openReport', runId),
+  pentestSetRetest: (input: {
+    runId: string
+    findingId: string
+    verdict: 'still_reproducible' | 'fixed' | 'inconclusive'
+    note?: string
+    evidence?: string
+  }) => ipcRenderer.invoke('pentest:setRetest', input),
 
   openPath: (target: string) => ipcRenderer.invoke('shell:openPath', target),
   showItem: (target: string) => ipcRenderer.invoke('shell:showItem', target),
