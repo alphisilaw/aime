@@ -7,14 +7,12 @@ import { broadcastState, createEngine, registerIpc } from './ipc'
 
 const isDev = !app.isPackaged
 
-// 无 GPU / 沙箱环境（如 CI、自动化探针）下禁用硬件加速，避免 GPU 进程崩溃导致应用退出。
-// 通过 AIME_DISABLE_GPU=1 开启，对正常运行无影响。
-if (process.env.AIME_DISABLE_GPU === '1') {
-  app.disableHardwareAcceleration()
-  app.commandLine.appendSwitch('disable-gpu')
-  app.commandLine.appendSwitch('disable-software-rasterizer')
-  app.commandLine.appendSwitch('no-sandbox')
-}
+// 默认禁用硬件加速：部分 Windows 环境下 GPU 进程反复崩溃，会导致窗口无法就绪或应用退出。
+// Aime 以文本/文档交互为主，软件渲染足以承载，默认关闭硬件加速以保证稳定启动。
+app.disableHardwareAcceleration()
+app.commandLine.appendSwitch('disable-gpu')
+app.commandLine.appendSwitch('disable-software-rasterizer')
+app.commandLine.appendSwitch('no-sandbox')
 
 // 本地文件预览通道：PDF 由 Chromium 内置阅读器加载，必须走安全的自定义协议
 protocol.registerSchemesAsPrivileged([
@@ -90,6 +88,13 @@ function createWindow(): void {
     }
   })
 
+  // 兜底：若 ready-to-show 因渲染异常未触发，强制显示窗口，避免"进程在但界面不可见"
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.show()
+    }
+  }, 3000)
+
   mainWindow.webContents.setWindowOpenHandler((details) => {
     void shell.openExternal(details.url)
     return { action: 'deny' }
@@ -151,6 +156,7 @@ if (!gotLock) {
 } else {
   app.on('second-instance', () => {
     if (mainWindow) {
+      if (!mainWindow.isVisible()) mainWindow.show()
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.focus()
     }
