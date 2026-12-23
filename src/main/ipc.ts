@@ -11,6 +11,9 @@ import type {
 import { parseSkillMarkdown, reviewSkillContent } from '../shared/skill-review'
 import { checkScope, validateScope } from './scope-guard'
 import * as findings from './finding-store'
+import { listDatasets, importDatasetFile, setDatasetEnabled, removeDataset, searchIntel } from './intel'
+import { listArtifacts, cleanupArtifacts } from './action-log'
+import { RED_LINE_LABEL } from '../shared/action-policy'
 
 let engine: Engine | null = null
 
@@ -316,6 +319,38 @@ export function registerIpc(): void {
     }
     return false
   })
+
+  /** 0.7.0 动作策略说明（红线清单，供设置页展示） */
+  ipcMain.handle('policy:info', () => ({
+    defaultMode: 'auto',
+    redLines: Object.values(RED_LINE_LABEL),
+    note: '非破坏性 PoC 自动放行；目标边界与红线硬阻断始终生效。'
+  }))
+
+  /** 0.7.0 轻量数据集管理 */
+  ipcMain.handle('dataset:list', () => listDatasets(store.dataDir))
+  ipcMain.handle('dataset:search', (_e, query: string) => searchIntel(String(query || ''), store.dataDir))
+  ipcMain.handle('dataset:import', async () => {
+    const result = await dialog.showOpenDialog({
+      title: '导入轻量安全数据集（仅文本 / 结构化，≤4MB）',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '数据集文件', extensions: ['json', 'jsonl', 'md', 'txt', 'csv'] }]
+    })
+    if (result.canceled) return []
+    return result.filePaths.map((f) => importDatasetFile(store.dataDir, f))
+  })
+  ipcMain.handle('dataset:toggle', (_e, input: { id: string; enabled: boolean }) => {
+    setDatasetEnabled(store.dataDir, String(input.id), !!input.enabled)
+    return listDatasets(store.dataDir)
+  })
+  ipcMain.handle('dataset:remove', (_e, id: string) => {
+    removeDataset(store.dataDir, String(id))
+    return listDatasets(store.dataDir)
+  })
+
+  /** 0.7.0 测试产物留痕与一键清理 */
+  ipcMain.handle('tools:artifacts', () => listArtifacts(store.dataDir))
+  ipcMain.handle('tools:cleanupArtifacts', () => cleanupArtifacts(store.dataDir))
 
   ipcMain.handle('assistant:save', (_e, assistant: Assistant) => {
     const index = store.data.assistants.findIndex((a) => a.id === assistant.id)

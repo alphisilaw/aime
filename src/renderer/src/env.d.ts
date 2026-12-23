@@ -2,6 +2,7 @@ import type {
   AppData,
   Assistant,
   Attachment,
+  DatasetInfo,
   Employee,
   EngineEvent,
   KnowledgeItem,
@@ -70,6 +71,14 @@ declare global {
         note?: string
         evidence?: string
       }) => Promise<{ ok: boolean; message?: string; status?: string }>
+      policyInfo: () => Promise<{ defaultMode: string; redLines: string[]; note: string }>
+      datasetList: () => Promise<DatasetInfo[]>
+      datasetSearch: (query: string) => Promise<string>
+      datasetImport: () => Promise<Array<{ ok: boolean; message: string; info?: DatasetInfo }>>
+      datasetToggle: (input: { id: string; enabled: boolean }) => Promise<DatasetInfo[]>
+      datasetRemove: (id: string) => Promise<DatasetInfo[]>
+      toolArtifacts: () => Promise<string[]>
+      cleanupArtifacts: () => Promise<{ removed: number; failed: string[] }>
       openPath: (target: string) => Promise<void>
       showItem: (target: string) => Promise<void>
       openExternal: (url: string) => Promise<void>

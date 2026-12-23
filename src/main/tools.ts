@@ -4,19 +4,11 @@ import { exec } from 'node:child_process'
 import type { ToolSchema } from './llm'
 import { store } from './store'
 import { checkScope } from './scope-guard'
+import { classifyAction } from '../shared/action-policy'
+import { artifactDir } from './action-log'
+import { searchIntel } from './intel'
 
 const MAX_OUTPUT = 12000
-
-const DANGEROUS = [
-  /rm\s+-rf\s+[/~]/i,
-  /format\s+[a-z]:/i,
-  /del\s+\/[sqf]\s/i,
-  /rmdir\s+\/s/i,
-  /mkfs/i,
-  /shutdown/i,
-  /diskpart/i,
-  /reg\s+delete/i
-]
 
 export const toolSchemas: ToolSchema[] = [
   {
@@ -147,6 +139,18 @@ export const toolSchemas: ToolSchema[] = [
         properties: {
           query: { type: 'string', description: '检索关键词，留空则返回全部' }
         }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'dataset_search',
+      description: '检索 Aime 内置轻量安全数据集（指纹规则、高价值 CVE 初筛、非破坏性 PoC 目录、专业方法论与用户导入的合规数据集）。',
+      parameters: {
+        type: 'object',
+        properties: { query: { type: 'string', description: '检索关键词' } },
+        required: ['query']
       }
     }
   }
@@ -288,6 +292,8 @@ export interface ToolContext {
   readonly: boolean
   /** 渗透模式下的授权范围；存在时对网络类命令做硬护栏 */
   scope?: import('../shared/types').PentestScope
+  /** 用户数据目录（用于测试产物隔离） */
+  dataDir?: string
 }
 
 export async function runTool(name: string, args: Record<string, any>, ctx: ToolContext): Promise<string> {
@@ -320,9 +326,12 @@ export async function runTool(name: string, args: Record<string, any>, ctx: Tool
       if (ctx.readonly) return '当前是只读模式，禁止写文件。'
       const target = args.path
       if (!target) return '缺少 path 参数'
+      const decision = classifyAction(`${target}\n${String(args.content ?? '')}`)
+      if (!decision.allowed) return decision.reason
       fs.mkdirSync(path.dirname(target), { recursive: true })
       fs.writeFileSync(target, String(args.content ?? ''), 'utf8')
-      return `已写入 ${target}（${humanSize(Buffer.byteLength(String(args.content ?? '')))}）`
+      const inArtifacts = ctx.dataDir && path.resolve(target).startsWith(path.resolve(artifactDir(ctx.dataDir)) + path.sep)
+      return `已写入 ${target}（${humanSize(Buffer.byteLength(String(args.content ?? '')))}）${inArtifacts ? ' · 已登记为测试产物，可在设置中一键清理' : ''}`
     }
     case 'search_files': {
       const query = String(args.query ?? '').trim()
@@ -333,7 +342,8 @@ export async function runTool(name: string, args: Record<string, any>, ctx: Tool
       const command = String(args.command ?? '').trim()
       if (!command) return '缺少 command 参数'
       if (ctx.readonly) return '当前是只读模式，禁止执行命令。'
-      if (DANGEROUS.some((re) => re.test(command))) return `已拦截危险命令：${command}`
+      const decision = classifyAction(command)
+      if (!decision.allowed) return decision.reason
       // 渗透模式硬护栏：命令里出现的目标必须全部在授权范围内
       if (ctx.scope) {
         const targets = command.match(/https?:\/\/[^\s"'>]+|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-z0-9-]+\.)+[a-z]{2,}/gi) || []
@@ -373,6 +383,8 @@ export async function runTool(name: string, args: Record<string, any>, ctx: Tool
     }
     case 'knowledge_search':
       return searchKnowledge(String(args.query ?? ''))
+    case 'dataset_search':
+      return searchIntel(String(args.query ?? ''), ctx.dataDir)
     case 'memory_write': {
       const key = String(args.key ?? '').trim()
       const value = String(args.value ?? '').trim()

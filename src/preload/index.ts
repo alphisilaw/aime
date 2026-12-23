@@ -56,6 +56,15 @@ const api = {
     evidence?: string
   }) => ipcRenderer.invoke('pentest:setRetest', input),
 
+  policyInfo: () => ipcRenderer.invoke('policy:info'),
+  datasetList: () => ipcRenderer.invoke('dataset:list'),
+  datasetSearch: (query: string) => ipcRenderer.invoke('dataset:search', query),
+  datasetImport: () => ipcRenderer.invoke('dataset:import'),
+  datasetToggle: (input: { id: string; enabled: boolean }) => ipcRenderer.invoke('dataset:toggle', input),
+  datasetRemove: (id: string) => ipcRenderer.invoke('dataset:remove', id),
+  toolArtifacts: () => ipcRenderer.invoke('tools:artifacts'),
+  cleanupArtifacts: () => ipcRenderer.invoke('tools:cleanupArtifacts'),
+
   openPath: (target: string) => ipcRenderer.invoke('shell:openPath', target),
   showItem: (target: string) => ipcRenderer.invoke('shell:showItem', target),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),

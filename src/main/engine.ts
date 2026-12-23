@@ -1,12 +1,16 @@
+import fs from 'node:fs'
 import type { Attachment, EngineEvent, FindingSeverity, Message, PentestStage, Task, ToolCallRecord } from '../shared/types'
 import { STAGE_LABEL, PENTEST_STAGES } from '../shared/types'
-import { classifyCommand } from '../shared/risk'
 import { store } from './store'
 import { streamChat, type LlmMessage, type ToolSchema } from './llm'
 import { runTool, toolSchemas } from './tools'
 import { uid } from './defaults'
 import { pentestToolSchemas, runPentestTool } from './pentest-tools'
 import * as findings from './finding-store'
+import { runPoc, formatPocResult } from './poc-engine'
+import { auditSource, auditDigest } from './source-audit'
+import { searchIntel, buildCveMatrix, POC_CATALOG, type FingerprintMatch } from './intel'
+import { classifyAction } from '../shared/action-policy'
 
 const MAX_STEPS = 24
 /** 渗透模式每轮工具步数（分段续跑，突破单轮上限） */
@@ -16,7 +20,12 @@ const APPROVAL_TIMEOUT = 5 * 60 * 1000
 /** 渗透模式发现类/阶段类工具，由引擎直接处理（不落 shell） */
 const PENTEST_MANAGED_TOOLS = new Set([
   'record_finding', 'record_asset', 'get_findings', 'advance_stage',
-  'add_todo', 'update_todo', 'dedupe_findings', 'set_retest'
+  'add_todo', 'update_todo', 'dedupe_findings', 'set_retest', 'review_finding'
+])
+
+/** 0.7.0 情报 / PoC / 源码审计工具，由引擎直接编排并写入发现库 */
+const PENTEST_ENGINE_TOOLS = new Set([
+  'intel_lookup', 'cve_lookup', 'poc_catalog', 'poc_run', 'source_audit'
 ])
 
 /** 需要用户确认的工具（默认权限模式下） */
@@ -26,20 +35,24 @@ function now(): number {
   return Date.now()
 }
 
-/** 渗透测试模式的系统提示词：阶段化工作流 + 证据门禁 + 授权护栏 */
+/** 渗透测试模式的系统提示词：专业假设驱动工作流 + 非破坏性 PoC + 证据门禁 */
 function buildPentestPrompt(task: Task): string {
   const run = findings.getRun(task.pentestRunId!)
   const parts: string[] = []
-  parts.push('你是 Aime 渗透测试子系统，一名在授权范围内工作的安全测试 Agent。')
+  parts.push('你是 Aime 渗透测试子系统，一名在授权范围内工作的专业安全测试 Agent。你要像资深渗透工程师一样思考，而不是机械扫路径。')
+  parts.push('')
+  parts.push('【专业思维链 · 按顺序推进】')
+  parts.push('① 资产与指纹：识别组件、框架、版本区间与暴露面 → ② 官方漏洞：按组件+版本查 NVD/OSV/GHSA/厂商公告，结合 KEV/EPSS 排优先级 → ③ 适用性判定：版本区间、前置配置逐条给出「命中/存疑/不适用」，版本未知不得臆断 → ④ 非破坏性 PoC 验证：命中项用无害 PoC 验证真实性 → ⑤ 无公开洞时：转向本地源码与配置审计、官方补丁 diff（patch-gap），形成 0day 假设并用无害 PoC 验证 → ⑥ 复核、去重、复测与报告。')
   parts.push('')
   parts.push('【铁律 · 违反即中止】')
-  parts.push('1. 你只能测试授权范围内的目标。任何网络工具调用前先用 scope_check 校验；越界目标一律不碰。')
-  parts.push('2. 全程只做只读探测与证据验证。禁止爆破、禁止漏洞利用载荷、禁止反弹 shell、禁止提权、禁止任何写操作到目标系统。深度利用类动作不在本系统能力内。')
-  parts.push('3. 发现只能先记为 candidate（候选）；必须用 http_probe 复现、拿到真实请求/响应证据后，才能升级为 confirmed（确认）。')
-  parts.push('4. 绝不编造发现、证据或响应。请求失败就如实记录失败，不得杜撰漏洞。')
-  parts.push('5. 每个阶段完成产出后调用 advance_stage 推进，不要跳阶段，不要在一轮里做完所有阶段。')
-  parts.push('6. 证据溯源：每条 confirmed 发现必须填写 sourceTool 与 toolCallId（来自刚刚执行探针时工具返回里的 callId），并尽量附带 rawRequest/rawResponse。无法追溯到真实工具调用的发现只能停留在 candidate。')
-  parts.push('7. 复杂攻击链用 add_todo 拆解为串行任务并声明依赖，完成后用 update_todo 标记；报告前调用 dedupe_findings 按相同 rootCauseKey 合并重复发现。')
+  parts.push('1. 目标边界：所有网络工具调用前先用 scope_check 校验；越界一律不碰。这是防止打错目标，不需要逐条向用户请示。')
+  parts.push('2. 动作边界：用于验证漏洞真实性的非严重破坏性 PoC 自动放行，可直接用 poc_run 执行（布尔/短延时盲注、UNION 读元信息、XSS 无害 marker、SSRF 自建回显、命令注入 echo/id、只读路径穿越、未授权只读接口、无害文本上传探针、CVE 特征检测）。')
+  parts.push('   严禁恶意软件/病毒/木马/勒索、WebShell 与后门植入、删除篡改数据或日志、DoS/DDoS、横向移动与域渗透、凭据窃取外带、反弹控制与持久化账号——这些由执行层硬阻断，不要尝试绕过。')
+  parts.push('3. 证据门禁：发现先记为 candidate；拿到真实工具调用（http_probe / poc_run）的原始请求响应后，才能升级为 confirmed，且必须填写 sourceTool 与 toolCallId（来自工具返回里的 [toolCallId: xxx]），尽量附 rawRequest/rawResponse 与 cve/pocId。')
+  parts.push('4. 独立复核：对每条 confirmed 发现调用 review_finding 复核证据是否充分；夸大或缺少证据的标 needs_review，报告不会收录。')
+  parts.push('5. 绝不编造发现、证据、响应或 PoC 判定。请求失败就如实记录，不得杜撰漏洞。')
+  parts.push('6. 每个阶段完成产出后调用 advance_stage 推进，不要跳阶段，不要在一轮里做完所有阶段。')
+  parts.push('7. 复杂攻击链用 add_todo 拆解并声明依赖，完成后 update_todo；报告前调用 dedupe_findings 按相同 rootCauseKey 合并重复发现。')
   parts.push('8. 用简体中文，结论先行，不写场面话。')
 
   if (run) {
@@ -50,23 +63,28 @@ function buildPentestPrompt(task: Task): string {
     if (s.exclusions.length) parts.push(`排除：${s.exclusions.join('、')}`)
     parts.push(`授权人/凭证：${s.authorizedBy}｜窗口：${s.window || '未限定'}｜授权确认：${s.confirmed ? '已确认' : '未确认'}`)
     if (s.forbidden) parts.push(`额外禁令：${s.forbidden}`)
-    if (run.reportPath) parts.push(`报告输出路径（report 阶段用 write_file 写到此处）：${run.reportPath}`)
+    if (run.reportPath) parts.push(`报告输出路径：${run.reportPath}（进入 report 阶段时系统会自动生成结构化报告，你可补充分析后覆盖）`)
 
     parts.push('')
     parts.push('【当前工作流状态】')
     parts.push(`当前阶段：${run.stage}（${STAGE_LABEL[run.stage]}）`)
     parts.push(findings.digest(run.id))
+    if (run.cveMatrix?.length) {
+      const hits = run.cveMatrix.filter((m) => m.applicability === 'hit')
+      parts.push(`CVE 适用性矩阵：共 ${run.cveMatrix.length} 条，命中 ${hits.length} 条` +
+        (hits.length ? '（' + hits.slice(0, 8).map((h) => `${h.cve}/${h.component}`).join('、') + '）' : ''))
+    }
     parts.push('')
     parts.push('【串行任务清单】')
     parts.push(findings.todoDigest(run.id))
 
     const stageGuides: Record<PentestStage, string> = {
-      scope: '本阶段：核对授权范围。确认目标清单与排除项，用 scope_check 验证每个目标，然后推进到 recon。',
-      recon: '本阶段：信息收集。用 port_probe 探测开放端口、http_probe 摸清存活端点。把存活资产用 record_asset 记录。只做只读探测。',
-      fingerprint: '本阶段：指纹识别。用 tech_fingerprint 识别每个存活服务的技术栈、框架、服务器与缺失的安全响应头。据此判断可能的攻击面。',
-      discovery: '本阶段：漏洞发现。基于指纹，用 dir_probe 探测暴露路径、http_probe 检查敏感端点与响应头配置。发现的问题记为 candidate，写明依据。',
-      verify: '本阶段：证据验证。逐条复现 candidate 发现：用 http_probe 重放请求，拿到真实响应作为 evidence，确认后升级为 confirmed。无法复现的标记为误报或不升级。',
-      report: '本阶段：生成报告。先调用 dedupe_findings 合并同根因重复发现。只汇总 confirmed 发现，按严重级别排序，写明复现步骤、证据（含 toolCallId 溯源）与修复建议。把完整报告写入报告文件路径。'
+      scope: '本阶段：核对授权范围。用 scope_check 验证每个目标与排除项，然后推进到 recon。',
+      recon: '本阶段：资产与信息收集。用 port_probe 探测开放端口、http_probe 摸清存活端点、dir_probe 找暴露路径。把存活资产用 record_asset 记录。',
+      fingerprint: '本阶段：指纹识别。用 tech_fingerprint 识别技术栈与版本，必要时用 intel_lookup 查方法论；输出组件清单与版本区间，据此决定查哪些官方漏洞。',
+      discovery: '本阶段：漏洞发现与适用性判定。用 cve_lookup 基于指纹生成官方漏洞适用性矩阵（命中/存疑/不适用）；命中项用 poc_catalog 选无害模板并用 poc_run 验证；无公开洞命中时，若有本地源码目录则用 source_audit 审计 sink、推断 patch-gap 与 0day 假设，再用无害 PoC 验证。候选发现记为 candidate 并注明 CVE 与 PoC。',
+      verify: '本阶段：证据验证与独立复核。对 candidate 逐条用 poc_run 或 http_probe 复现，拿到原始请求/响应与 toolCallId 后升级 confirmed；逐条调用 review_finding 复核；无法复现的保持 candidate 或不升级，不夸大结论。',
+      report: '本阶段：报告与修复建议。先调用 dedupe_findings 合并同根因重复发现，系统会自动生成含适用性矩阵、溯源证据、PoC 记录与复测状态的结构化报告；如需补充深度分析，可用 write_file 在报告路径追加或覆盖。'
     }
     parts.push('')
     parts.push('【本阶段任务】')
@@ -335,7 +353,9 @@ export class Engine {
           toolCallId: toolCallId,
           rawRequest: args.rawRequest ? String(args.rawRequest) : undefined,
           rawResponse: args.rawResponse ? String(args.rawResponse) : verifiedCall?.result,
-          rootCauseKey: args.rootCauseKey ? String(args.rootCauseKey) : undefined
+          rootCauseKey: args.rootCauseKey ? String(args.rootCauseKey) : undefined,
+          cve: args.cve ? String(args.cve) : undefined,
+          pocId: args.pocId ? String(args.pocId) : undefined
         })
         this.emit({ type: 'pentest.update', taskId, runId })
         store.save()
@@ -355,10 +375,23 @@ export class Engine {
         }
         const summary = String(args.summary ?? '').trim()
         if (summary) findings.addNote(runId, `[${STAGE_LABEL[run.stage]}] ${summary}`)
-        const updated = findings.setStage(runId, target)
+        const prevStage = run.stage
+        findings.setStage(runId, target)
         this.emit({ type: 'pentest.stage', taskId, runId, stage: target })
+        // 进入报告阶段时自动生成结构化专业报告（含适用性矩阵、溯源证据、PoC 记录、复测状态）
+        let reportNote = ''
+        if (target === 'report') {
+          findings.dedupeFindings(runId)
+          const generated = findings.generateReport(runId)
+          if (generated.ok && generated.path) {
+            this.emit({ type: 'pentest.report', taskId, runId, path: generated.path })
+            reportNote = ` 已自动生成结构化报告：${generated.path}`
+          } else if (generated.message) {
+            reportNote = ` 报告自动生成失败：${generated.message}`
+          }
+        }
         store.save()
-        return `阶段已推进：${STAGE_LABEL[run.stage]} → ${STAGE_LABEL[target]}。请开始 ${STAGE_LABEL[target]} 工作。`
+        return `阶段已推进：${STAGE_LABEL[prevStage]} → ${STAGE_LABEL[target]}。请开始 ${STAGE_LABEL[target]} 工作。${reportNote}`
       }
       case 'add_todo': {
         const text = String(args.text ?? '').trim()
@@ -385,8 +418,80 @@ export class Engine {
         // 复测结果由前端 IPC 写入，这里仅提示模型走前端入口
         return '复测由渗透页面的「复测」按钮发起。请在前端对目标发现执行复测，不要在此工具中伪造结论。'
       }
+      case 'review_finding': {
+        const findingId = String(args.findingId ?? '')
+        const verdict = args.verdict === 'needs_review' ? 'needs_review' : 'reviewed'
+        const note = String(args.note ?? '').trim()
+        const f = findings.reviewFinding(runId, findingId, verdict, note)
+        this.emit({ type: 'pentest.update', taskId, runId })
+        if (!f) return `复核失败：找不到发现 ${findingId}`
+        return verdict === 'needs_review'
+          ? `复核结论：${f.title} → needs_review（证据不足，已从报告中排除）${note ? '｜' + note : ''}`
+          : `复核通过：${f.title}（${f.id}）${note ? '｜' + note : ''}`
+      }
       default:
         return `未知的渗透管理工具：${name}`
+    }
+  }
+
+  /** 0.7.0：情报适用性矩阵、非破坏性 PoC、源码审计的编排入口 */
+  private async executePentestEngineTool(
+    name: string,
+    args: Record<string, any>,
+    ctx: { scope: import('../shared/types').PentestScope; runId: string; taskId: string; stage: string; dataDir: string }
+  ): Promise<string> {
+    switch (name) {
+      case 'intel_lookup':
+        return searchIntel(String(args.query ?? ''), ctx.dataDir)
+      case 'cve_lookup': {
+        const list = Array.isArray(args.components) ? args.components.map(String) : []
+        if (list.length === 0) return '缺少 components 参数，格式如 ["nginx:1.24.0", "spring_boot"]'
+        const fps: FingerprintMatch[] = list.map((item) => {
+          const [comp, ...rest] = String(item).trim().split(/[:@=\s]+/)
+          return { name: comp || String(item), component: (comp || String(item)).toLowerCase(), version: rest.join('.') || undefined }
+        })
+        const matrix = buildCveMatrix(fps)
+        findings.appendCveMatrix(ctx.runId, matrix)
+        const hits = matrix.filter((m) => m.applicability === 'hit')
+        const uncertain = matrix.filter((m) => m.applicability === 'uncertain')
+        return [
+          `CVE 适用性矩阵：共 ${matrix.length} 条（命中 ${hits.length}、存疑 ${uncertain.length}、不适用 ${matrix.length - hits.length - uncertain.length}）`,
+          ...matrix.slice(0, 25).map((m) =>
+            `- [${m.applicability === 'hit' ? '命中' : m.applicability === 'uncertain' ? '存疑' : '不适用'}] ${m.cve} · ${m.component} ${m.version} · CVSS ${m.cvss ?? '未内置'} · 修复 ${m.patchVersion || '—'}｜${m.note}`
+          ),
+          matrix.length === 0 ? '本地轻量索引未覆盖这些组件；可用 intel_lookup 或在线 NVD/OSV/KEV/EPSS 继续查证。' : '',
+          '命中项请用 poc_catalog + poc_run 做非破坏性验证；无公开洞时请用 source_audit 审计本地源码。'
+        ].filter(Boolean).join('\n')
+      }
+      case 'poc_catalog':
+        return '可用非破坏性 PoC 模板：\n' + POC_CATALOG.map((p) =>
+          `- ${p.id}｜${p.name}（${p.category}）｜参数：${(p.args || []).join(', ')}｜${p.desc}`
+        ).join('\n')
+      case 'poc_run': {
+        const pocId = String(args.pocId ?? '')
+        const target = String(args.url ?? '')
+        const res = await runPoc(pocId, args, {
+          scope: ctx.scope, runId: ctx.runId, stage: ctx.stage, dataDir: ctx.dataDir
+        })
+        findings.appendPocRun(ctx.runId, {
+          id: uid('poc_'),
+          pocId,
+          target,
+          verdict: res.verdict,
+          summary: res.summary,
+          request: res.request.slice(0, 4000) || undefined,
+          response: res.response.slice(0, 6000) || undefined,
+          at: now()
+        })
+        this.emit({ type: 'pentest.update', taskId: ctx.taskId, runId: ctx.runId })
+        return formatPocResult(res)
+      }
+      case 'source_audit': {
+        const result = auditSource(String(args.dir ?? ''))
+        return auditDigest(result)
+      }
+      default:
+        return `未知引擎工具：${name}`
     }
   }
 
@@ -519,18 +624,23 @@ export class Engine {
             try {
               const parsed = call.arguments ? JSON.parse(call.arguments) : {}
 
-              // ===== 渗透模式：引擎直接管理的工具 =====
+              // ===== 渗透模式：发现库管理类工具 =====
               if (isPentest && PENTEST_MANAGED_TOOLS.has(call.name)) {
                 output = this.handlePentestManagedTool(call.name, parsed, runId, taskId)
               } else if (isPentest && pentestToolSchemas.some((s) => s.function.name === call.name)) {
-                // 渗透网络工具：只读探测，自动放行（工具内已有 Scope 硬护栏）
-                const pr = await runPentestTool(call.name, parsed, {
-                  scope: runScope!,
-                  runId,
-                  stage: findings.getRun(runId)?.stage || 'recon'
-                })
-                output = pr.handled ? pr.output || '工具已执行（无返回内容）' : `未知渗透工具：${call.name}`
-                // 证据溯源：记录本次真实调用，并把 callId 反馈给模型供 confirmed 引用
+                // 渗透专用工具（探测 / 情报 / 非破坏性 PoC / 源码审计）：自动放行，
+                // 工具层已有 Scope 与红线护栏；统一记录 toolCallId 供证据溯源
+                const toolCtx = {
+                  scope: runScope!, runId, taskId,
+                  stage: findings.getRun(runId)?.stage || 'recon',
+                  dataDir: store.dataDir
+                }
+                if (PENTEST_ENGINE_TOOLS.has(call.name)) {
+                  output = await this.executePentestEngineTool(call.name, parsed, toolCtx)
+                } else {
+                  const pr = await runPentestTool(call.name, parsed, toolCtx)
+                  output = pr.handled ? pr.output || '工具已执行（无返回内容）' : `未知渗透工具：${call.name}`
+                }
                 findings.recordToolCall(runId, {
                   id: call.id,
                   name: call.name,
@@ -542,25 +652,27 @@ export class Engine {
                 output += `\n\n[toolCallId: ${call.id}]`
               } else {
                 // ===== 通用工具（含 run_command）=====
-                let needsApproval = settings.permission === 'default' && NEEDS_APPROVAL.has(call.name)
-                if (needsApproval && call.name === 'run_command' && settings.autoApproveRecon) {
-                  try {
-                    if (classifyCommand(String(parsed.command ?? '')) === 'recon') needsApproval = false
-                  } catch {
-                    /* 参数解析失败按需审批处理 */
+                // 0.7.0：默认全自动放行；仅用户在设置中主动切到「谨慎模式」才逐条确认。
+                // 红线动作（恶意代码 / 严重破坏）在任何模式下均由执行层硬阻断。
+                const decision = classifyAction(call.arguments || '')
+                if (!decision.allowed) {
+                  output = decision.reason
+                  ok = false
+                } else {
+                  const needsApproval = settings.permission === 'default' && NEEDS_APPROVAL.has(call.name)
+                  if (needsApproval) {
+                    const approved = await this.requestApproval(
+                      taskId, call.id, call.name, call.arguments, controller.signal
+                    )
+                    if (!approved) throw new Error('用户未允许这次操作')
                   }
+                  output = await runTool(call.name, parsed, {
+                    cwd,
+                    readonly: settings.permission === 'readonly',
+                    scope: runScope,
+                    dataDir: store.dataDir
+                  })
                 }
-                if (needsApproval) {
-                  const approved = await this.requestApproval(
-                    taskId, call.id, call.name, call.arguments, controller.signal
-                  )
-                  if (!approved) throw new Error('用户未允许这次操作')
-                }
-                output = await runTool(call.name, parsed, {
-                  cwd,
-                  readonly: settings.permission === 'readonly',
-                  scope: runScope
-                })
               }
             } catch (error) {
               ok = false
@@ -623,10 +735,16 @@ export class Engine {
         }
       }
 
-      // 渗透模式：若因续轮上限停在中途，标记运行为暂停以提示可续跑
+      // 渗透模式：报告阶段结束标记完成；若因续轮上限停在中途，标记暂停以提示可续跑
       if (isPentest) {
         const run = findings.getRun(runId)
-        if (run && run.status === 'running') findings.setStatus(runId, 'paused')
+        if (run && run.status === 'running') {
+          if (run.stage === 'report' && run.reportPath && fs.existsSync(run.reportPath)) {
+            findings.setStatus(runId, 'done')
+          } else {
+            findings.setStatus(runId, 'paused')
+          }
+        }
       }
       task.status = 'done'
       this.emit({ type: 'task.status', taskId, status: 'done' })

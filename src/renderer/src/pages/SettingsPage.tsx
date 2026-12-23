@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { Settings } from '../../../shared/types'
+import type { DatasetInfo, Settings } from '../../../shared/types'
 import { useApp } from '../store'
 import { CheckIcon, FolderIcon } from '../components/Icons'
 
@@ -33,9 +33,19 @@ export default function SettingsPage() {
   }, [data.settings, dirty])
   const [testing, setTesting] = useState(false)
   const [info, setInfo] = useState<{ version: string; dataDir: string } | null>(null)
+  const [policy, setPolicy] = useState<{ redLines: string[]; note: string } | null>(null)
+  const [datasets, setDatasets] = useState<DatasetInfo[]>([])
+  const [artifactCount, setArtifactCount] = useState(0)
+
+  const refreshExtras = (): void => {
+    void window.aime.policyInfo().then(setPolicy)
+    void window.aime.datasetList().then(setDatasets)
+    void window.aime.toolArtifacts().then((files) => setArtifactCount(files.length))
+  }
 
   useEffect(() => {
     void window.aime.appInfo().then(setInfo)
+    refreshExtras()
   }, [])
 
   const applyPreset = (key: keyof typeof PRESETS): void => {
@@ -135,12 +145,12 @@ export default function SettingsPage() {
         </div>
 
         <div className="field">
-          <label>权限模式</label>
+          <label>执行策略</label>
           <div className="chip-list">
             {(
               [
-                ['default', '执行前确认'],
-                ['auto', '全自动'],
+                ['auto', '自动执行（默认）'],
+                ['default', '谨慎模式'],
                 ['readonly', '只读']
               ] as const
             ).map(([key, label]) => (
@@ -154,22 +164,56 @@ export default function SettingsPage() {
               </button>
             ))}
           </div>
-          <div className="hint">执行前确认：写文件、跑命令会先问你；全自动不拦截；只读模式一律拒绝改动。</div>
-          {draft.permission === 'default' && (
-            <label className="check-row" style={{ marginTop: 10 }}>
-              <input
-                type="checkbox"
-                checked={!!draft.autoApproveRecon}
-                onChange={(e) => setDraft({ ...draft, autoApproveRecon: e.target.checked })}
-              />
-              <span>自动放行信息收集类命令（ping、端口扫描、目录列举等只读操作）</span>
-            </label>
-          )}
-          {draft.permission === 'default' && draft.autoApproveRecon && (
-            <div className="hint" style={{ marginTop: 6 }}>
-              已开启分级：只读信息收集自动执行，口令爆破、漏洞利用等攻击性命令仍会弹窗确认。
+          <div className="hint">
+            默认自动放行文件与命令操作，以及用于验证漏洞真实性的非破坏性 PoC；仅「谨慎模式」会逐条确认，只读模式拒绝改动。
+            目标范围校验与下列红线在任何模式下都硬阻断。
+          </div>
+          {policy && (
+            <div className="hint" style={{ marginTop: 8 }}>
+              <strong>红线（始终拒绝）：</strong>{policy.redLines.join('、')}
             </div>
           )}
+        </div>
+
+        <div className="field">
+          <label>轻量安全数据集</label>
+          <div className="hint" style={{ marginBottom: 10 }}>
+            安装包内置指纹规则、高价值 CVE 初筛、PoC 模板目录、裁剪字典与方法论语料（约 100KB）。
+            大体积数据集不放开源仓库，可按需导入合规轻量文件（≤4MB，纯文本 / 结构化）。
+          </div>
+          {datasets.map((ds) => (
+            <div className="row" key={ds.id} style={{ border: '1px solid var(--border)', borderRadius: 10, padding: '8px 10px', marginBottom: 6 }}>
+              <div className="main-col">
+                <div style={{ fontSize: 13 }}>{ds.name} <span className="sub" style={{ fontSize: 11 }}>· {ds.count} 条</span></div>
+                <div className="sub" style={{ fontSize: 11 }}>{ds.license}</div>
+              </div>
+              {!ds.builtin && (
+                <>
+                  <button className="btn sm ghost" onClick={async () => {
+                    const next = await window.aime.datasetToggle({ id: ds.id, enabled: !ds.enabled })
+                    setDatasets(next)
+                  }}>{ds.enabled ? '停用' : '启用'}</button>
+                  <button className="btn sm ghost" onClick={async () => {
+                    const next = await window.aime.datasetRemove(ds.id)
+                    setDatasets(next)
+                  }}>移除</button>
+                </>
+              )}
+            </div>
+          ))}
+          <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
+            <button className="btn sm" onClick={async () => {
+              const results = await window.aime.datasetImport()
+              const ok = results.filter((r) => r.ok).length
+              showToast(results.length ? `导入 ${ok}/${results.length} 个；${results.filter((r) => !r.ok).map((r) => r.message).join('；')}` : '未选择文件')
+              refreshExtras()
+            }}>导入本地数据集</button>
+            <button className="btn sm ghost" onClick={async () => {
+              const res = await window.aime.cleanupArtifacts()
+              setArtifactCount(0)
+              showToast(`已清理 ${res.removed} 个测试探针文件`)
+            }}>清理测试产物（{artifactCount}）</button>
+          </div>
         </div>
 
         <div className="field">

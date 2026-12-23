@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import type {
   Finding, FindingSeverity, PentestRun, PentestStage,
@@ -53,7 +54,6 @@ export function setStage(runId: string, stage: PentestStage): PentestRun | undef
   const run = getRun(runId)
   if (!run) return undefined
   run.stage = stage
-  if (stage === 'report') run.status = 'done'
   touch(run)
   return run
 }
@@ -90,6 +90,10 @@ export interface FindingInput {
   rawRequest?: string
   rawResponse?: string
   rootCauseKey?: string
+  cve?: string
+  pocId?: string
+  reviewStatus?: Finding['reviewStatus']
+  reviewNote?: string
   stage: PentestStage
 }
 
@@ -116,6 +120,10 @@ export function upsertFinding(runId: string, input: FindingInput): Finding | und
     finding.rawRequest = input.rawRequest ?? finding.rawRequest
     finding.rawResponse = input.rawResponse ?? finding.rawResponse
     finding.rootCauseKey = input.rootCauseKey ?? finding.rootCauseKey
+    finding.cve = input.cve ?? finding.cve
+    finding.pocId = input.pocId ?? finding.pocId
+    finding.reviewStatus = input.reviewStatus ?? finding.reviewStatus
+    finding.reviewNote = input.reviewNote ?? finding.reviewNote
     finding.stage = input.stage
     finding.updatedAt = now
   } else {
@@ -134,6 +142,10 @@ export function upsertFinding(runId: string, input: FindingInput): Finding | und
       rawRequest: input.rawRequest,
       rawResponse: input.rawResponse,
       rootCauseKey: input.rootCauseKey,
+      cve: input.cve,
+      pocId: input.pocId,
+      reviewStatus: input.reviewStatus,
+      reviewNote: input.reviewNote,
       stage: input.stage,
       createdAt: now,
       updatedAt: now
@@ -320,4 +332,119 @@ export function todoDigest(runId: string): string {
     const dep = t.dependsOn.length ? `（依赖 ${t.dependsOn.join('、')}）` : ''
     return `- [${label[t.status]}] ${t.text}${dep}`
   }).join('\n')
+}
+
+/* ============ 0.7.0 CVE 适用性 / PoC 记录 / 独立复核 / 专业报告 ============ */
+
+export function appendCveMatrix(runId: string, rows: import('../shared/types').CveApplicability[]): void {
+  const run = getRun(runId)
+  if (!run || rows.length === 0) return
+  const map = new Map<string, import('../shared/types').CveApplicability>()
+  for (const row of [...(run.cveMatrix || []), ...rows]) {
+    map.set(`${row.cve}@${row.component}`, row)
+  }
+  run.cveMatrix = [...map.values()]
+  touch(run)
+}
+
+export function appendPocRun(runId: string, record: import('../shared/types').PocRunRecord): void {
+  const run = getRun(runId)
+  if (!run) return
+  run.pocRuns = [...(run.pocRuns || []), record].slice(-100)
+  touch(run)
+}
+
+/** 独立复核：证据不足的发现标记 needs_review，报告输出时自动排除 */
+export function reviewFinding(
+  runId: string,
+  findingId: string,
+  verdict: 'reviewed' | 'needs_review',
+  note: string
+): Finding | undefined {
+  const run = getRun(runId)
+  if (!run) return undefined
+  const f = run.findings.find((x) => x.id === findingId)
+  if (!f) return undefined
+  f.reviewStatus = verdict
+  f.reviewNote = note
+  f.updatedAt = Date.now()
+  touch(run)
+  return f
+}
+
+/** 生成结构化专业报告（只输出已确认且复核通过的发现） */
+export function generateReport(runId: string): { ok: boolean; path?: string; message?: string } {
+  const run = getRun(runId)
+  if (!run) return { ok: false, message: '找不到渗透运行记录' }
+  if (!run.reportPath) return { ok: false, message: '未配置报告输出路径' }
+  const sevRank: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 }
+  const confirmed = run.findings
+    .filter((f) => f.status === 'confirmed' && f.reviewStatus !== 'needs_review')
+    .sort((a, b) => (sevRank[a.severity] ?? 9) - (sevRank[b.severity] ?? 9))
+  const excluded = run.findings.filter((f) => f.status === 'confirmed' && f.reviewStatus === 'needs_review')
+  const matrix = run.cveMatrix || []
+  const hits = matrix.filter((m) => m.applicability === 'hit')
+  const uncertain = matrix.filter((m) => m.applicability === 'uncertain')
+  const pocRuns = run.pocRuns || []
+
+  const lines: string[] = [
+    `# 渗透测试报告 · ${run.title}`,
+    '',
+    `报告生成：${new Date().toLocaleString('zh-CN')}｜阶段：${run.stage}｜状态：${run.status}`,
+    '',
+    '## 1. 授权与测试范围',
+    `- 授权目标：${run.scope.targets.join('、') || '（无）'}`,
+    `- 排除目标：${run.scope.exclusions.join('、') || '（无）'}`,
+    `- 授权人/凭证：${run.scope.authorizedBy}｜窗口：${run.scope.window || '未限定'}`,
+    `- 测试方式：指纹识别 → 官方漏洞适用性判定 → 非破坏性 PoC 验证 → 无公开洞则源码审计；恶意代码与严重破坏性攻击不在范围内。`,
+    '',
+    '## 2. 资产清单',
+    ...(run.assets.length ? run.assets.map((a, i) => `${i + 1}. ${a}`) : ['（未记录资产）']),
+    '',
+    '## 3. 官方漏洞适用性矩阵',
+    ...(matrix.length
+      ? ['| CVE | 组件 | 版本 | 判定 | CVSS | 修复版本 | 来源 |', '|---|---|---|---|---|---|---|',
+        ...matrix.map((m) => `| ${m.cve} | ${m.component} | ${m.version} | ${m.applicability === 'hit' ? '命中' : m.applicability === 'uncertain' ? '存疑' : '不适用'} | ${m.cvss ?? '—'} | ${m.patchVersion || '—'} | ${m.sourceId} |`),
+        '',
+        `命中 ${hits.length} 条、存疑 ${uncertain.length} 条。存疑项须人工核对版本与前置配置，不得直接认定为漏洞。`]
+      : ['（未执行适用性判定）']),
+    '',
+    '## 4. 已确认发现',
+    ...(confirmed.length
+      ? confirmed.flatMap((f, i) => [
+        `### ${i + 1}. [${f.severity.toUpperCase()}] ${f.title}`,
+        `- 类型：${f.type}｜目标：${f.target}${f.cve ? `｜CVE：${f.cve}` : ''}${f.pocId ? `｜PoC：${f.pocId}` : ''}`,
+        `- 详情：${f.detail}`,
+        f.evidence ? `- 证据摘要：\n\n\`\`\`\n${f.evidence.slice(0, 2000)}\n\`\`\`` : '',
+        `- 溯源：${f.sourceTool || '—'} / toolCallId=${f.toolCallId || '—'}｜复核：${f.reviewStatus || '待复核'}${f.reviewNote ? `（${f.reviewNote}）` : ''}`,
+        f.retest ? `- 复测：${{ still_reproducible: '仍可复现', fixed: '已修复', inconclusive: '不确定' }[f.retest.verdict]}（${f.retest.note || '无备注'}）` : '- 复测：未登记',
+        ''
+      ])
+      : ['（无经复核通过的确认发现）']),
+    ...(excluded.length ? ['> 另有 ' + excluded.length + ' 条确认发现因证据复核未通过（needs_review）未纳入正文。', ''] : []),
+    '## 5. 非破坏性 PoC 验证记录',
+    ...(pocRuns.length
+      ? pocRuns.slice(-30).map((p) => `- ${p.pocId} @ ${p.target} → ${p.verdict}：${p.summary}`)
+      : ['（无 PoC 执行记录）']),
+    '',
+    '## 6. 修复建议',
+    ...(hits.length
+      ? hits.slice(0, 12).map((m) => `- ${m.cve}：升级至 ${m.patchVersion || '官方修复版本'}，并复核官方公告 ${m.sourceId}`)
+      : ['- 依据已确认发现逐项修复；对存疑项先核实版本与配置，再决定处置。']),
+    '',
+    '## 7. 阶段记录',
+    ...(run.notes.slice(-15).map((n) => `- ${n}`)),
+    '',
+    '---',
+    '本报告仅基于授权范围内的非破坏性验证生成；无论是自动或人工复核，结论均应以实际业务上下文为准。'
+  ].filter((l) => l !== '' || true)
+
+  try {
+    fs.mkdirSync(path.dirname(run.reportPath), { recursive: true })
+    fs.writeFileSync(run.reportPath, lines.join('\n'), 'utf8')
+    touch(run)
+    return { ok: true, path: run.reportPath }
+  } catch (error) {
+    return { ok: false, message: (error as Error).message }
+  }
 }

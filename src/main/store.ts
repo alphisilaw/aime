@@ -42,9 +42,18 @@ class Store {
           todos: Array.isArray(r.todos) ? r.todos : [],
           findings: Array.isArray(r.findings)
             ? r.findings.map((f: any) => ({ ...f, mergedFrom: Array.isArray(f.mergedFrom) ? f.mergedFrom : [] }))
-            : []
+            : [],
+          cveMatrix: Array.isArray(r.cveMatrix) ? r.cveMatrix : [],
+          pocRuns: Array.isArray(r.pocRuns) ? r.pocRuns : []
         })),
-        settings: { ...base.settings, ...(parsed.settings ?? {}) }
+        // 0.7.0 迁移：审批默认弱化，旧「执行前确认」自动升级为自动放行；
+        // 红线拦截与目标边界护栏始终生效，用户仍可在设置中切回谨慎模式。
+        settings: {
+          ...base.settings,
+          ...(parsed.settings ?? {}),
+          permission: parsed.settings?.permission === 'readonly' ? 'readonly' : 'auto',
+          autoApproveRecon: true
+        }
       }
       return data
     } catch (error) {

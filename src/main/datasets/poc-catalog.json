@@ -1,0 +1,18 @@
+{
+  "id": "builtin-poc-catalog",
+  "name": "非破坏性 PoC 模板目录",
+  "license": "MIT（Aime 自建模板）",
+  "source": "参考 PayloadsAllTheThings / nuclei-templates 的验证分类思路，自研实现且仅保留非破坏性验证手法",
+  "templates": [
+    { "id": "sqli_boolean", "name": "SQL 注入布尔差异", "category": "sqli", "args": ["url", "param", "prefix", "suffix"], "desc": "对比 AND 1=1 / AND 1=2 的响应差异，只读、不写库" },
+    { "id": "sqli_time", "name": "SQL 注入短延时盲注", "category": "sqli", "args": ["url", "param"], "desc": "基线耗时与 2 秒短延时对比，上限 3 秒，不执行写操作" },
+    { "id": "sqli_union_meta", "name": "SQL 注入元信息读取", "category": "sqli", "args": ["url", "param"], "desc": "UNION 查询数据库版本等只读元信息，不导出业务数据" },
+    { "id": "xss_marker", "name": "XSS 无害 marker 回显", "category": "xss", "args": ["url", "param"], "desc": "注入随机 aime-poc 标记并检测回显，不外带 Cookie、不劫持会话" },
+    { "id": "ssrf_echo", "name": "SSRF 自建回显探测", "category": "ssrf", "args": ["url", "param", "callbackUrl"], "desc": "指向授权范围内的自建回显地址，仅检测是否发起请求" },
+    { "id": "cmdi_marker", "name": "命令注入无害 marker", "category": "cmdi", "args": ["url", "param"], "desc": "注入 echo AIME_POC_xxx / id 检测回显，不写文件、不执行破坏命令" },
+    { "id": "lfi_read", "name": "只读路径穿越", "category": "lfi", "args": ["url", "param", "file"], "desc": "读取 /etc/passwd 或 win.ini 等系统只读文件片段" },
+    { "id": "authz_read", "name": "未授权 / 越权只读访问", "category": "authz", "args": ["url"], "desc": "去掉凭据后对比同一只读接口的状态码与响应特征" },
+    { "id": "cve_probe", "name": "CVE 非破坏性特征检测", "category": "cve", "args": ["url", "cve"], "desc": "依据本地 CVE 索引做只读路径与特征串核对，不发送武器化载荷" },
+    { "id": "upload_probe", "name": "无害文件上传探针", "category": "upload", "args": ["url"], "desc": "上传 <1KB 纯文本随机标记文件并在本地留痕，不含脚本或可执行内容" }
+  ]
+}

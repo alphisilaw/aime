@@ -4,14 +4,14 @@ import { useApp } from '../store'
 import { BoltIcon, CheckIcon, ChevronDown, CloseIcon, FileIcon, PlusIcon, SendIcon, StopIcon } from './Icons'
 
 const PERMISSION_LABEL: Record<string, string> = {
-  default: '执行前确认',
   auto: '自动执行',
+  default: '谨慎模式',
   readonly: '只读'
 }
 
 const PERMISSION_HINT: Record<string, string> = {
-  default: '写文件、跑命令前先问我',
-  auto: '所有操作直接执行',
+  auto: '默认放行；恶意与破坏性动作仍硬拦',
+  default: '写文件、跑命令逐条确认',
   readonly: '只能看，不能改'
 }
 
@@ -178,7 +178,7 @@ export default function Composer({ task }: { task: Task }) {
             </button>
             {menu === 'perm' && (
               <div className="menu" style={{ left: 0 }}>
-                {(['default', 'auto', 'readonly'] as const).map((key) => (
+                {(['auto', 'default', 'readonly'] as const).map((key) => (
                   <button
                     key={key}
                     className="menu-item"

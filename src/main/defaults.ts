@@ -149,7 +149,8 @@ export function defaultData(documentsPath: string): AppData {
       apiKey: '',
       model: DEFAULT_MODELS[0],
       models: DEFAULT_MODELS,
-      permission: 'default',
+      permission: 'auto',
+      autoApproveRecon: true,
       theme: 'light',
       userName: '我'
     }

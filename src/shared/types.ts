@@ -120,6 +120,13 @@ export interface Finding {
   mergedFrom?: string[]
   /** 复测记录 */
   retest?: RetestRecord
+  /** 关联 CVE（官方漏洞适用性命中时填写） */
+  cve?: string
+  /** 使用的非破坏性 PoC 模板 ID */
+  pocId?: string
+  /** 独立复核状态：needs_review 表示证据不足、不应直接进报告 */
+  reviewStatus?: 'pending' | 'reviewed' | 'needs_review'
+  reviewNote?: string
   /** 所属阶段 */
   stage: PentestStage
   createdAt: number
@@ -144,6 +151,47 @@ export interface PentestToolCall {
   at: number
 }
 
+/** CVE 适用性判定结果 */
+export interface CveApplicability {
+  cve: string
+  component: string
+  version: string
+  /** hit=版本命中；uncertain=版本未知或需人工确认；miss=不在影响范围 */
+  applicability: 'hit' | 'uncertain' | 'miss'
+  cvss?: number
+  kev?: boolean
+  epss?: number
+  patchVersion?: string
+  probePath?: string
+  note: string
+  sourceId: string
+}
+
+/** 一次非破坏性 PoC 执行记录 */
+export interface PocRunRecord {
+  id: string
+  pocId: string
+  target: string
+  verdict: 'indicated' | 'not_indicated' | 'inconclusive'
+  summary: string
+  request?: string
+  response?: string
+  toolCallId?: string
+  at: number
+}
+
+/** 轻量数据集元信息 */
+export interface DatasetInfo {
+  id: string
+  name: string
+  kind: 'fingerprints' | 'cve' | 'poc' | 'wordlists' | 'methodology' | 'custom'
+  count: number
+  license: string
+  source: string
+  builtin: boolean
+  enabled: boolean
+}
+
 /** 一次渗透运行：发现库 + 阶段状态，落盘支持断点续跑 */
 export interface PentestRun {
   id: string
@@ -161,6 +209,10 @@ export interface PentestRun {
   toolCalls: PentestToolCall[]
   /** 串行任务清单：记录攻击链的依赖关系与完成状态 */
   todos: PentestTodo[]
+  /** 官方漏洞适用性矩阵 */
+  cveMatrix?: CveApplicability[]
+  /** 非破坏性 PoC 执行记录 */
+  pocRuns?: PocRunRecord[]
   /** 生成的报告路径 */
   reportPath?: string
   createdAt: number

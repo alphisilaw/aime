@@ -1,0 +1,32 @@
+{
+  "id": "builtin-wordlists",
+  "name": "裁剪探测字典（目录 / 参数 / 子域）",
+  "license": "MIT（Aime 自建精选；参考 SecLists 分类思路，未复制上游全量数据）",
+  "source": "常见运维与暴露面路径精选，控制体积便于离线内置",
+  "dirs": [
+    "robots.txt", "sitemap.xml", "favicon.ico", "crossdomain.xml", "security.txt", ".well-known/security.txt",
+    "admin", "admin/login", "administrator", "login", "logout", "signin", "register", "user/login",
+    "api", "api/v1", "api/v2", "api/docs", "api/swagger", "swagger", "swagger-ui", "swagger-ui.html",
+    "swagger.json", "openapi.json", "docs", "redoc", "graphql", "graphiql",
+    "actuator", "actuator/env", "actuator/health", "actuator/mappings", "actuator/gateway/routes",
+    "management", "management/env", "metrics", "health", "status", "info", "version", "debug",
+    ".git/HEAD", ".git/config", ".svn/entries", ".hg/store", ".env", ".env.bak", "config.json",
+    "backup", "backup.zip", "backups", "dump.sql", "db.sql", "data.sql", "database.sql",
+    "test", "dev", "staging", "tmp", "uploads", "upload", "static", "assets", "files",
+    "phpmyadmin", "pma", "console", "weblogic/console", "jmx-console", "solr", "jenkins",
+    "WEB-INF/web.xml", "META-INF/MANIFEST.MF", "server-status", "server-info", "phpinfo.php"
+  ],
+  "params": [
+    "id", "uid", "user_id", "userid", "page", "page_id", "file", "filename", "path", "url",
+    "redirect", "return", "returnUrl", "next", "callback", "target", "host", "image", "img",
+    "q", "query", "search", "keyword", "sort", "order", "filter", "format", "lang", "locale",
+    "debug", "test", "mode", "view", "tpl", "template", "include", "require", "doc", "data"
+  ],
+  "subdomains": [
+    "www", "api", "admin", "test", "dev", "staging", "stage", "uat", "beta", "docs", "doc",
+    "mail", "smtp", "pop", "imap", "ftp", "cdn", "static", "assets", "img", "images", "js",
+    "app", "apps", "web", "portal", "console", "dashboard", "manage", "git", "gitlab", "jenkins",
+    "ci", "cd", "monitor", "metrics", "log", "logs", "db", "redis", "cache", "mq", "proxy",
+    "auth", "sso", "oauth", "idp", "vpn", "internal", "intranet", "ops", "backup"
+  ]
+}
