@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useApp, type View } from '../store'
 import {
   AimeMark,
   AssistantIcon,
+  BoltIcon,
   ChevronDown,
   ChevronRight,
   ClockIcon,
@@ -18,7 +19,8 @@ import {
 } from './Icons'
 
 const NAV: { key: View; label: string; icon: typeof AssistantIcon; badge?: string }[] = [
-  { key: 'pentest', label: '渗透测试', icon: ShieldIcon, badge: 'BETA' },
+  { key: 'pentest', label: '渗透测试', icon: ShieldIcon, badge: '0.7' },
+  { key: 'datasets', label: '安全数据集', icon: BoltIcon, badge: 'NEW' },
   { key: 'employees', label: '虚拟员工', icon: EmployeeIcon, badge: 'NEW' },
   { key: 'assistants', label: '助理', icon: AssistantIcon, badge: 'BETA' },
   { key: 'skills', label: '专家技能连接器', icon: SkillIcon },
@@ -42,6 +44,11 @@ export default function Sidebar() {
   const [spacesOpen, setSpacesOpen] = useState(true)
   const [activeSpace, setActiveSpace] = useState<string | undefined>(undefined)
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null)
+  const [version, setVersion] = useState('')
+
+  useEffect(() => {
+    void window.aime.appInfo().then((info) => setVersion(info.version)).catch(() => {})
+  }, [])
 
   if (!data) return <aside className="sidebar" />
 
@@ -54,6 +61,7 @@ export default function Sidebar() {
         <div className="brand">
           <AimeMark size={18} />
           <span>Aime</span>
+          {version && <span className="sb-ver">v{version}</span>}
         </div>
         <div className="sb-head-actions no-drag">
           <button className="icon-btn" title="设置" onClick={() => setView('settings')}>

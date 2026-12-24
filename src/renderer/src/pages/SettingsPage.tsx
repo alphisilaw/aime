@@ -178,9 +178,12 @@ export default function SettingsPage() {
         <div className="field">
           <label>轻量安全数据集</label>
           <div className="hint" style={{ marginBottom: 10 }}>
-            安装包内置指纹规则、高价值 CVE 初筛、PoC 模板目录、裁剪字典与方法论语料（约 100KB）。
-            大体积数据集不放开源仓库，可按需导入合规轻量文件（≤4MB，纯文本 / 结构化）。
+            安装包内置指纹规则、高价值 CVE 初筛、PoC 模板目录、裁剪字典与方法论语料（约 60KB）。
+            完整清单、知识检索与 0.7 版本变化对照见左侧「安全数据集」。
           </div>
+          <button className="btn sm" style={{ marginBottom: 10 }} onClick={() => useApp.getState().setView('datasets')}>
+            打开数据集中心 →
+          </button>
           {datasets.map((ds) => (
             <div className="row" key={ds.id} style={{ border: '1px solid var(--border)', borderRadius: 10, padding: '8px 10px', marginBottom: 6 }}>
               <div className="main-col">

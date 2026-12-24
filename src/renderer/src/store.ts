@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { AppData, ApprovalRequest, EngineEvent, Message, PreviewKind, Task } from '../../shared/types'
 
-export type View = 'task' | 'pentest' | 'assistants' | 'employees' | 'skills' | 'schedules' | 'library' | 'more' | 'settings'
+export type View = 'task' | 'pentest' | 'datasets' | 'assistants' | 'employees' | 'skills' | 'schedules' | 'library' | 'more' | 'settings'
 
 export interface ConfirmState {
   title: string
