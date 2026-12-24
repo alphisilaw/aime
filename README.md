@@ -6,7 +6,7 @@
 
 - Windows 桌面应用（Electron + React + TypeScript）
 - 全部数据存本机：`%APPDATA%\aime\aime-data.json`
-- 安装包：`release/Aime-Setup-0.7.2.exe`（v0.7.2）
+- 安装包：`release/Aime-Setup-0.7.3.exe`（v0.7.3）
 
 ## 功能
 
@@ -27,7 +27,9 @@
 | 右侧预览 | 多标签预览：对话附件、路径链接、工具结果、资料库条目均可点开，写文件成功自动打开 |
 | 检索与分享 | Ctrl+F 搜任务与对话内容；一键复制当前对话 |
 
-### 0.7.0 / 0.7.1 / 0.7.2 专业实战版（新增）
+### 0.7.0 / 0.7.1 / 0.7.2 / 0.7.3 专业实战版（新增）
+
+0.7.3 任务中止可靠性修复：启动时把上次异常退出残留的 `running` 状态自动校正为 `aborted`；「停止」改为幂等兜底并立即落盘；`run_command` 子进程绑定中止信号，停止或退出时连进程树一起终止；渗透页新增运行中「停止」按钮，已中止运行可直接「续跑」。
 
 0.7.1 可见性补齐：侧栏显示版本标识，新增独立「安全数据集」入口与数据集中心页面（版本变化对照、统计、知识检索、数据包清单与导入、测试产物清理），设置页可一键跳转。
 
@@ -134,6 +136,8 @@ node scripts/probe-pentest-flow.mjs   # 渗透端到端：创建 run / 阶段推
 node scripts/probe-pentest-guard.mjs  # 运行期护栏：网络调用目标审计（3 项）
 node scripts/verify-060.mjs           # 0.6.0 新能力纯逻辑验证：Scope DNS 复检/去重/溯源/复测/任务清单（30 项，无需 GUI）
 node scripts/verify-070.mjs           # 0.7.x 全量验证：红线/万条数据集/适用性/源码审计/本地靶标 PoC/复核报告（64 项，无需 GUI）
+node scripts/verify-abort.mjs --prepare <临时目录>   # 预置强杀残留的 running 状态
+PROBE_PORT=9233 PROBE_DATA_DIR=<临时目录> node scripts/verify-abort.mjs  # 校验启动恢复与幂等停止
 node scripts/build-datasets.mjs       # 从 NVD / KEV_EPSS / nuclei-templates / SecLists 可复现构建 46,024 条轻量数据集
 ```
 

@@ -7,6 +7,7 @@ import { checkScope } from './scope-guard'
 import { classifyAction } from '../shared/action-policy'
 import { artifactDir } from './action-log'
 import { searchIntel } from './intel'
+import { killChild, registerChild } from './child-registry'
 
 const MAX_OUTPUT = 12000
 
@@ -294,6 +295,10 @@ export interface ToolContext {
   scope?: import('../shared/types').PentestScope
   /** 用户数据目录（用于测试产物隔离） */
   dataDir?: string
+  /** 任务中止信号：中止时立即杀掉已启动的子进程 */
+  signal?: AbortSignal
+  /** 所属任务 ID，用于按任务清理子进程 */
+  taskId?: string
 }
 
 export async function runTool(name: string, args: Record<string, any>, ctx: ToolContext): Promise<string> {
@@ -355,17 +360,43 @@ export async function runTool(name: string, args: Record<string, any>, ctx: Tool
       const workdir = args.cwd && fs.existsSync(args.cwd) ? args.cwd : ctx.cwd
       const wrapped = process.platform === 'win32' ? `chcp 65001 >nul & ${command}` : command
       return await new Promise<string>((resolve) => {
-        exec(
+        let settled = false
+        let onAbort: () => void = () => {}
+        const finish = (text: string) => {
+          if (settled) return
+          settled = true
+          ctx.signal?.removeEventListener('abort', onAbort)
+          resolve(text)
+        }
+        const child = exec(
           wrapped,
           { cwd: workdir, timeout: 120000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, encoding: 'utf8' },
           (error, stdout, stderr) => {
             const parts: string[] = []
             if (stdout) parts.push(stdout.trimEnd())
             if (stderr) parts.push('[stderr]\n' + stderr.trimEnd())
-            if (error) parts.push(`[退出码 ${error.code ?? 1}]`)
-            resolve(clip(parts.join('\n') || '（命令执行完成，无输出）'))
+            if (error) {
+              if (ctx.signal?.aborted) return finish('命令已中止')
+              parts.push(`[退出码 ${error.code ?? 1}]`)
+            }
+            finish(clip(parts.join('\n') || '（命令执行完成，无输出）'))
           }
         )
+        const unregister = registerChild(child, ctx.taskId)
+        onAbort = () => {
+          killChild(child)
+          unregister()
+          finish('命令已中止')
+        }
+        if (ctx.signal?.aborted) {
+          onAbort()
+          return
+        }
+        ctx.signal?.addEventListener('abort', onAbort, { once: true })
+        child.once('exit', () => {
+          ctx.signal?.removeEventListener('abort', onAbort)
+          unregister()
+        })
       })
     }
     case 'load_skill': {

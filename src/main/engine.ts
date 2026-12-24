@@ -11,6 +11,7 @@ import { runPoc, formatPocResult } from './poc-engine'
 import { auditSource, auditDigest } from './source-audit'
 import { searchIntel, buildCveMatrix, POC_CATALOG, type FingerprintMatch } from './intel'
 import { classifyAction } from '../shared/action-policy'
+import { killTaskChildren } from './child-registry'
 
 const MAX_STEPS = 24
 /** 渗透模式每轮工具步数（分段续跑，突破单轮上限） */
@@ -254,12 +255,29 @@ export class Engine {
   }
 
   abort(taskId: string): void {
-    this.controllers.get(taskId)?.abort()
+    const controller = this.controllers.get(taskId)
+    this.controllers.delete(taskId)
+    controller?.abort()
+    // 连同已启动的 shell 子进程一起终止，避免关掉 Aime 后命令仍在后台执行
+    killTaskChildren(taskId)
     for (const [callId, entry] of this.approvals) {
       clearTimeout(entry.timer)
       entry.resolve(false)
       this.approvals.delete(callId)
     }
+    // 幂等兜底：即使没有内存中的 controller（上次强杀残留 / 重复点击），
+    // 也必须立即把落盘状态纠正为 aborted，否则界面会永远停在「运行中」
+    const task = store.data.tasks.find((t) => t.id === taskId)
+    if (task && (task.status === 'running' || task.status === 'idle')) {
+      task.status = 'aborted'
+      task.updatedAt = now()
+    }
+    if (task?.pentestRunId) {
+      const run = findings.getRun(task.pentestRunId)
+      if (run && run.status === 'running') findings.setStatus(run.id, 'aborted')
+    }
+    this.emit({ type: 'task.status', taskId, status: 'aborted' })
+    store.flush()
   }
 
   /** 渲染进程回传的审批结果 */
@@ -524,7 +542,7 @@ export class Engine {
     }
     task.status = 'running'
     this.emit({ type: 'task.status', taskId, status: 'running' })
-    store.save()
+    store.flush()
 
     const employee = store.data.employees.find((e) => e.id === task.employeeId)
     const assistant = store.data.assistants.find((a) => a.id === task.assistantId)
@@ -670,7 +688,9 @@ export class Engine {
                     cwd,
                     readonly: settings.permission === 'readonly',
                     scope: runScope,
-                    dataDir: store.dataDir
+                    dataDir: store.dataDir,
+                    signal: controller.signal,
+                    taskId
                   })
                 }
               }
@@ -771,8 +791,9 @@ export class Engine {
       this.emit({ type: 'task.status', taskId, status: task.status })
     } finally {
       this.controllers.delete(taskId)
+      killTaskChildren(taskId)
       task.updatedAt = now()
-      store.save()
+      store.flush()
     }
   }
 }

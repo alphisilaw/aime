@@ -4,6 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { store } from './store'
 import { broadcastState, createEngine, registerIpc } from './ipc'
+import { killAllChildren } from './child-registry'
 
 const isDev = !app.isPackaged
 
@@ -186,11 +187,13 @@ if (!gotLock) {
   })
 
   app.on('window-all-closed', () => {
+    killAllChildren()
     store.flush()
     if (process.platform !== 'darwin') app.quit()
   })
 
   app.on('before-quit', () => {
+    killAllChildren()
     store.flush()
   })
 }

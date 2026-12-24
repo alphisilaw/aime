@@ -14,6 +14,7 @@ class Store {
     fs.mkdirSync(dir, { recursive: true })
     this.file = path.join(dir, 'aime-data.json')
     this.data = this.load()
+    this.flush()
   }
 
   private load(): AppData {
@@ -54,6 +55,18 @@ class Store {
           permission: parsed.settings?.permission === 'readonly' ? 'readonly' : 'auto',
           autoApproveRecon: true
         }
+      }
+      // 0.7.3 启动恢复：上次异常退出（强杀进程 / 崩溃）时，落盘状态会停在 running，
+      // 但内存中的 AbortController 已随进程消失，点「停止」会变成空操作，界面永久卡住。
+      // 启动时统一纠正为 aborted；渗透运行可从页面点「续跑」继续。
+      for (const t of data.tasks) {
+        if (t.status === 'running') {
+          t.status = 'aborted'
+          t.updatedAt = Date.now()
+        }
+      }
+      for (const r of data.pentestRuns) {
+        if (r.status === 'running') r.status = 'aborted'
       }
       return data
     } catch (error) {
