@@ -1,6 +1,6 @@
 {
   "name": "aime",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Aime — 装在电脑上的通用 AI Agent",
   "main": "./out/main/index.js",
   "author": "Aime",

@@ -8,10 +8,11 @@ import methodologyJson from './datasets/methodology.json'
 import pocCatalogJson from './datasets/poc-catalog.json'
 
 /**
- * 0.7.0 轻量情报与数据集层：
- * - 安装包内置 ~100KB 精选索引（指纹 / CVE 初筛 / 裁剪字典 / PoC 目录 / 方法论）。
+ * 0.7.2 万条级轻量情报与数据集层：
+ * - 安装包内置约 4MB / 4 万条结构化索引（NVD、KEV/EPSS、nuclei 元数据、SecLists 裁剪字典、方法论）。
+ * - 仅保留结构化文本与元数据，不含可执行利用代码、恶意样本与真实凭据。
  * - 88GB 级重资产不进 Git、不进安装包；用户可按需导入合规轻量数据集到本地目录。
- * - 离线仅做版本初筛与检测提示，正式 CVSS / KEV / EPSS 以在线权威源为准。
+ * - 离线仅做优先级与版本初筛，正式 CVSS / KEV / EPSS 以在线权威源为准。
  */
 
 export interface FingerprintMatch {
@@ -35,6 +36,10 @@ interface CveEntry {
   affected: string
   fixedVersion: string
   cvss?: number
+  epss?: number
+  epssPercentile?: number
+  kev?: boolean
+  published?: string
   summary: string
   probePath?: string
   probeFeature?: string
@@ -43,9 +48,19 @@ interface CveEntry {
 }
 
 const FP_RULES = fingerprintsJson.rules as FingerprintRule[]
+export const FP_TECH_INDEX = ((fingerprintsJson as any).techIndex || []) as string[]
 const CVE_ENTRIES = cveIndexJson.entries as CveEntry[]
+const CVE_MAP = new Map<string, CveEntry>()
+for (const e of CVE_ENTRIES) CVE_MAP.set(e.cve.toUpperCase(), e)
 export const WORDLISTS = wordlistsJson
 export const POC_CATALOG = pocCatalogJson.templates as Array<Record<string, any>>
+export const DETECTION_INDEX = ((pocCatalogJson as any).detectionIndex || []) as Array<{
+  id: string
+  protocol: string
+  category: string
+  cve?: string
+  path: string
+}>
 export const METHODOLOGY = methodologyJson.items as Array<{ level: string; title: string; content: string }>
 
 /** 从响应头 / 正文 / 服务 banner 匹配技术栈与版本 */
@@ -150,46 +165,95 @@ export function buildCveMatrix(fps: FingerprintMatch[]): CveApplicability[] {
 }
 
 export function getCveEntry(cve: string): CveEntry | undefined {
-  const id = String(cve || '').trim().toUpperCase()
-  return CVE_ENTRIES.find((e) => e.cve.toUpperCase() === id)
+  return CVE_MAP.get(String(cve || '').trim().toUpperCase())
 }
 
-/** 轻量数据集检索：方法论 + CVE 索引 + PoC 目录 + 用户导入语料 */
-export function searchIntel(query: string, dataDir?: string): string {
-  const terms = String(query || '').toLowerCase().split(/[\s,，。；;、]+/).filter((t) => t.length > 1)
-  if (terms.length === 0) return '请提供检索关键词。'
-  const docs: Array<{ title: string; text: string }> = [
+interface IndexedDoc {
+  title: string
+  text: string
+  hay: string
+  titleLower: string
+}
+
+let staticDocs: IndexedDoc[] | null = null
+const searchCache = new Map<string, string>()
+
+/** 一次性构建静态检索索引，避免每次检索重复拼接数万条文本 */
+function buildStaticDocs(): IndexedDoc[] {
+  if (staticDocs) return staticDocs
+  const raw: Array<{ title: string; text: string }> = [
     ...METHODOLOGY.map((m) => ({ title: `[${m.level}] ${m.title}`, text: m.content })),
     ...CVE_ENTRIES.map((e) => ({
       title: `${e.cve} · ${e.component}`,
-      text: `${e.summary} 影响 ${e.affected} 修复 ${e.fixedVersion} CVSS ${e.cvss ?? '未内置'} ${e.nonDestructiveCheck || ''} ${e.officialRef || ''}`
+      text: `${e.summary} 影响 ${e.affected} 修复 ${e.fixedVersion} CVSS ${e.cvss ?? '未内置'}${
+        e.kev ? ' KEV 在野利用' : ''}${e.epss != null ? ` EPSS ${e.epss}` : ''} ${e.nonDestructiveCheck || ''} ${e.officialRef || ''}`
     })),
     ...POC_CATALOG.map((p) => ({
       title: `PoC · ${p.id} ${p.name}`,
       text: `${p.category} ${p.desc} 参数 ${(p.args || []).join(', ')}`
+    })),
+    ...DETECTION_INDEX.map((d) => ({
+      title: `检测规则 · ${d.id}`,
+      text: `${d.protocol} ${d.category} ${d.cve || ''} ${d.path}`
+    })),
+    ...FP_TECH_INDEX.map((t) => ({
+      title: `技术目录 · ${t}`,
+      text: `常见 Web 技术栈指纹目录：${t}`
     }))
   ]
+  staticDocs = raw.map((d) => ({
+    ...d,
+    hay: (d.title + '\n' + d.text).toLowerCase(),
+    titleLower: d.title.toLowerCase()
+  }))
+  return staticDocs
+}
+
+/** 万条级轻量数据集检索：方法论 + CVE/KEV/EPSS + PoC + 检测规则索引 + 技术目录 + 自定义语料 */
+export function searchIntel(query: string, dataDir?: string): string {
+  const q = String(query || '').trim()
+  const terms = q.toLowerCase().split(/[\s,，。；;、]+/).filter((t) => t.length > 1)
+  if (terms.length === 0) return '请提供检索关键词。'
+  const cacheKey = q.toLowerCase() + '|' + (dataDir || '')
+  if (!dataDir && searchCache.has(cacheKey)) return searchCache.get(cacheKey)!
+
+  const cveExact = q.toUpperCase().match(/CVE-\d{4}-\d{4,}/)?.[0]
+  const scored: Array<{ title: string; text: string; score: number }> = []
+  let hits = 0
+  for (const d of buildStaticDocs()) {
+    let score = 0
+    for (const t of terms) {
+      if (d.hay.includes(t)) score += 1
+      if (d.titleLower.includes(t)) score += 3
+    }
+    if (cveExact && d.titleLower.includes(cveExact.toLowerCase())) score += 20
+    if (score > 0) {
+      hits++
+      scored.push({ title: d.title, text: d.text, score })
+    }
+  }
   if (dataDir) {
     for (const item of loadCustomDatasets(dataDir)) {
       if (!item.enabled) continue
-      docs.push({ title: `数据集 · ${item.name}`, text: item.content.slice(0, 20000) })
+      const text = item.content.slice(0, 20000)
+      const hay = (item.name + '\n' + text).toLowerCase()
+      const score = terms.reduce((n, t) => n + (hay.includes(t) ? 2 : 0), 0)
+      if (score > 0) {
+        hits++
+        scored.push({ title: `数据集 · ${item.name}`, text, score })
+      }
     }
   }
-  const scored = docs
-    .map((d) => {
-      const hay = (d.title + '\n' + d.text).toLowerCase()
-      let score = 0
-      for (const t of terms) {
-        if (hay.includes(t)) score += 1
-        if (d.title.toLowerCase().includes(t)) score += 3
-      }
-      return { ...d, score }
-    })
-    .filter((d) => d.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 6)
-  if (scored.length === 0) return `轻量数据集中未找到与「${query}」相关的内容。`
-  return scored.map((d) => `【${d.title}】\n${d.text.slice(0, 700)}`).join('\n\n---\n\n')
+  scored.sort((a, b) => b.score - a.score)
+  const top = scored.slice(0, 12)
+  if (top.length === 0) return `轻量数据集中未找到与「${query}」相关的内容。`
+  const out = `命中 ${hits} 条，显示前 ${top.length} 条：\n\n` +
+    top.map((d) => `【${d.title}】\n${d.text.slice(0, 700)}`).join('\n\n---\n\n')
+  if (!dataDir) {
+    if (searchCache.size > 40) searchCache.clear()
+    searchCache.set(cacheKey, out)
+  }
+  return out
 }
 
 /* ============ 自定义轻量数据集管理 ============ */
@@ -301,7 +365,8 @@ export function listDatasets(dataDir?: string): DatasetInfo[] {
   const builtin: DatasetInfo[] = [
     {
       id: fingerprintsJson.id, name: fingerprintsJson.name, kind: 'fingerprints',
-      count: FP_RULES.length, license: fingerprintsJson.license, source: fingerprintsJson.source,
+      count: FP_RULES.length + FP_TECH_INDEX.length,
+      license: fingerprintsJson.license, source: fingerprintsJson.source,
       builtin: true, enabled: true
     },
     {
@@ -316,7 +381,8 @@ export function listDatasets(dataDir?: string): DatasetInfo[] {
     },
     {
       id: pocCatalogJson.id, name: pocCatalogJson.name, kind: 'poc',
-      count: POC_CATALOG.length, license: pocCatalogJson.license, source: pocCatalogJson.source,
+      count: POC_CATALOG.length + DETECTION_INDEX.length,
+      license: pocCatalogJson.license, source: pocCatalogJson.source,
       builtin: true, enabled: true
     },
     {

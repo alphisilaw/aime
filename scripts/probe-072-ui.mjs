@@ -1,7 +1,7 @@
 /**
- * 0.7.1 可见性探针：验证版本标识、侧栏数据集入口、数据集中心检索与版本对照
+ * 0.7.2 可见性与万条数据集探针：验证版本标识、侧栏数据集入口、条目规模与检索
  * Aime.exe --remote-debugging-port=9231 --user-data-dir=<临时目录>
- * PROBE_PORT=9231 node scripts/probe-071-ui.mjs
+ * PROBE_PORT=9231 node scripts/probe-072-ui.mjs
  */
 const PORT = process.env.PROBE_PORT || 9231
 const SHOT = process.env.PROBE_SHOT || ''
@@ -69,10 +69,10 @@ const cdp = await Cdp.connect(target.webSocketDebuggerUrl)
 await cdp.send('Runtime.enable')
 await cdp.send('Page.enable')
 
-console.log('=== 0.7.1 UI 可见性冒烟 ===')
+console.log('=== 0.7.2 UI 可见性与数据集冒烟 ===')
 await wait(1200)
 const brand = await cdp.eval(`document.querySelector('.brand')?.innerText ?? ''`)
-record(String(brand).includes('v0.7.1'), '侧栏品牌显示 v0.7.1', brand)
+record(String(brand).includes('v0.7.2'), '侧栏品牌显示 v0.7.2', brand)
 const navText = await cdp.eval(`document.querySelector('.nav')?.innerText ?? ''`)
 record(String(navText).includes('安全数据集'), '侧栏含「安全数据集」入口', navText)
 record(String(navText).includes('0.7'), '侧栏渗透测试标注 0.7 版本徽章', navText)
@@ -84,11 +84,18 @@ record(String(pageText).includes('0.6.1 → 0.7.1 版本变化对照'), '数据�
 record(String(pageText).includes('内置数据包'), '数据集页展示统计卡')
 record(String(pageText).includes('指纹规则') && String(pageText).includes('CVE 情报'), '数据集页列出内置数据包')
 record(String(pageText).includes('知识检索'), '数据集页含知识检索区')
+const dsList = await cdp.eval(`window.aime.datasetList()`)
+const totalEntries = (dsList || []).reduce((n, d) => n + d.count, 0)
+record(totalEntries >= 10000, '内置数据集不少于 10000 条', `${totalEntries} 条`)
 
 await cdp.eval(`[...document.querySelectorAll('.ds-chip')].find(b=>b.innerText==='log4j')?.click()`)
 await wait(500)
 const searchText = await cdp.eval(`document.querySelector('.ds-result')?.innerText ?? ''`)
 record(String(searchText).includes('CVE-2021-44228'), '数据集页检索命中 CVE-2021-44228', searchText.slice(0, 120))
+await cdp.eval(`[...document.querySelectorAll('.ds-chip')].find(b=>b.innerText==='CVE-2026')?.click()`)
+await wait(500)
+const nvdText = await cdp.eval(`document.querySelector('.ds-result')?.innerText ?? ''`)
+record(String(nvdText).includes('CVE-2026-'), '数据集页检索命中 NVD 近年 CVE', nvdText.slice(0, 120))
 
 await cdp.eval(`[...document.querySelectorAll('.ds-diff-link')][0]?.click()`)
 await wait(400)

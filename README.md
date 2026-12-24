@@ -6,7 +6,7 @@
 
 - Windows 桌面应用（Electron + React + TypeScript）
 - 全部数据存本机：`%APPDATA%\aime\aime-data.json`
-- 安装包：`release/Aime-Setup-0.7.1.exe`（v0.7.1）
+- 安装包：`release/Aime-Setup-0.7.2.exe`（v0.7.2）
 
 ## 功能
 
@@ -20,23 +20,25 @@
 | 渗透测试子系统 | 独立模式：六阶段专业链路「资产指纹 → 官方漏洞适用性矩阵 → 非破坏性 PoC 验证 → 无公开洞则源码审计 → 独立复核 → 报告」；结构化工具 + Scope 边界 + 红线硬阻断 + 证据门禁（`toolCallId` 溯源）+ 发现库断点续跑 + 结构化报告 |
 | 定时任务 | 按日/周/定点自动开任务并执行 |
 | 资料库 | 导入本地文件或粘贴文本，参与检索 |
-| 轻量安全数据集 | 内置指纹、CVE 初筛、非破坏性 PoC 目录、裁剪字典与方法论语料（约 60KB），支持导入合规轻量数据集（≤4MB），参与对话与渗透检索；详见 [DATASETS.md](./DATASETS.md) |
+| 轻量安全数据集 | 内置 46,024 条结构化安全数据（约 9MB）：NVD/KEV/EPSS 情报、nuclei 检测规则元数据索引、SecLists 裁剪字典、指纹规则与 PoC 目录、方法论；支持导入合规轻量数据集（≤4MB），参与对话与渗透检索；详见 [DATASETS.md](./DATASETS.md) |
 | 空间 | 绑定本地目录，Agent 的文件与命令以此为工作目录 |
 | 附件 | 选择或拖入文件，文本类直接进上下文，随消息一起发送 |
 | 执行策略 | 默认「自动执行」：文件/命令与非破坏性 PoC 自动放行，不留审批弹窗；仅病毒木马、WebShell、数据破坏、DoS、横向移动、凭据外带、持久化等红线硬阻断。可选「谨慎模式」逐条确认、「只读」模式 |
 | 右侧预览 | 多标签预览：对话附件、路径链接、工具结果、资料库条目均可点开，写文件成功自动打开 |
 | 检索与分享 | Ctrl+F 搜任务与对话内容；一键复制当前对话 |
 
-### 0.7.0 / 0.7.1 专业实战版（新增）
+### 0.7.0 / 0.7.1 / 0.7.2 专业实战版（新增）
 
-0.7.1 可见性补齐：侧栏显示 `v0.7.1` 版本标识，新增独立「安全数据集」入口与数据集中心页面（版本变化对照、统计、知识检索、数据包清单与导入、测试产物清理），设置页可一键跳转。
+0.7.1 可见性补齐：侧栏显示版本标识，新增独立「安全数据集」入口与数据集中心页面（版本变化对照、统计、知识检索、数据包清单与导入、测试产物清理），设置页可一键跳转。
+
+0.7.2 数据集扩容：由 224 条扩至 **46,024 条**（约 9MB），全部从 NVD、CISA KEV/EPSS（`jgamblin/KEV_EPSS`，Apache-2.0）、`nuclei-templates`（MIT，仅元数据索引）、`SecLists`（MIT，裁剪）合规抽取；提供可复现构建脚本 `scripts/build-datasets.mjs` 与逐文件 SHA-256 清单 `MANIFEST.json`；检索层改为惰性索引 + 查询缓存，万条级检索保持毫秒响应。
 
 相对 0.6.x 的关键变化：
 
 - **审批弱化、红线兜底**：默认自动执行，取消逐条审批弹窗与启动二次确认；非破坏性漏洞验证 PoC 自动放行。执行层硬红线只拦恶意代码与严重破坏性动作（病毒/木马/勒索、WebShell、删改数据与日志、DoS/DDoS、横向移动、凭据外带、反弹控制、持久化账号），见 `src/shared/action-policy.ts`。测试探针文件落在独立 `poc-artifacts/` 目录，可在设置页一键清理。
 - **非破坏性 PoC 引擎**（`src/main/poc-engine.ts`）：10 类模板——SQLi 布尔/短延时/UNION 元信息、XSS 无害 marker、SSRF 自建回显、命令注入 echo/id、只读路径穿越、未授权只读访问、CVE 非破坏性特征检测、无害文本上传探针。所有目标强制 Scope + DNS 解析后 IP 复检；回显地址禁止指向私网，防 SSRF 打内网；PoC 记录写入发现库供报告溯源。
 - **专业思维链与情报矩阵**：`tech_fingerprint` 从轻量指纹库识别组件与版本 → `cve_lookup` 生成官方漏洞适用性矩阵（命中/存疑/不适用，版本未知不臆断）→ 命中项 `poc_run` 验证 → 无公开洞时 `source_audit` 只读审计本地源码 sink、推断 patch-gap / 0day 假设并构造无害 PoC 验证。
-- **轻量数据集**（`src/main/datasets/`、`src/main/intel.ts`）：约 60KB 内置包，新增通用 `dataset_search` 与渗透 `intel_lookup`；设置页可导入/启停合规轻量数据集，导入前扫描私钥、API Key 与可执行利用代码。超大数据集与许可冲突源不进主仓，策略见 [DATASETS.md](./DATASETS.md)。
+- **万条级轻量数据集**（`src/main/datasets/`、`src/main/intel.ts`、`scripts/build-datasets.mjs`）：0.7.2 内置 46,024 条真实结构化索引（11,590 CVE/KEV/EPSS + 14,946 nuclei 检测规则元数据 + 18,221 裁剪字典 + 1,250 指纹与技术目录 + 10 类 PoC + 方法论），离线支撑 CVE 优先级排序、技术栈识别与检测能力定位；通用 `dataset_search` 与渗透 `intel_lookup` 走惰性索引与缓存；可导入/启停合规轻量数据集，导入前扫描私钥、API Key 与可执行利用代码。超大数据集与许可冲突源不进主仓，策略见 [DATASETS.md](./DATASETS.md)。
 - **独立复核与专业报告**：`review_finding` 将证据不足的发现标 `needs_review` 并排除出报告；进入报告阶段自动生成结构化 Markdown（授权范围、资产、CVE 适用性矩阵、已确认发现与 `toolCallId` 溯源、PoC 记录、修复建议、复测三态）。
 
 ### 渗透测试子系统（0.6.0 基线）
@@ -131,7 +133,8 @@ node scripts/probe-pentest.mjs   # 渗透子系统：导航 / Scope 硬护栏（
 node scripts/probe-pentest-flow.mjs   # 渗透端到端：创建 run / 阶段推进 / 工具调用 / 落盘（8 项，需本地靶标 127.0.0.1:9999 + 已配模型）
 node scripts/probe-pentest-guard.mjs  # 运行期护栏：网络调用目标审计（3 项）
 node scripts/verify-060.mjs           # 0.6.0 新能力纯逻辑验证：Scope DNS 复检/去重/溯源/复测/任务清单（30 项，无需 GUI）
-node scripts/verify-070.mjs           # 0.7.0 全量验证：红线/数据集/适用性/源码审计/本地靶标 PoC/复核报告（61 项，无需 GUI）
+node scripts/verify-070.mjs           # 0.7.x 全量验证：红线/万条数据集/适用性/源码审计/本地靶标 PoC/复核报告（64 项，无需 GUI）
+node scripts/build-datasets.mjs       # 从 NVD / KEV_EPSS / nuclei-templates / SecLists 可复现构建 46,024 条轻量数据集
 ```
 
 ## 安全技能批量导入

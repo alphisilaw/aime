@@ -12,13 +12,13 @@ const KIND_LABEL: Record<DatasetInfo['kind'], string> = {
   custom: '自定义导入'
 }
 
-const QUICK_TERMS = ['Spring', 'log4j', 'SQLi', 'XSS', 'actuator', '0day', '越权', 'SSRF']
+const QUICK_TERMS = ['Spring', 'log4j', 'CVE-2026', 'SQLi', 'XSS', 'actuator', '0day', 'SSRF', 'wordpress']
 
 const VERSION_DIFF = [
   ['执行策略', '逐条审批弹窗，仅只读探针', '默认自动执行；非破坏性 PoC 直接放行；7 类红线硬阻断'],
   ['漏洞验证', '只读探测，不做 PoC', '10 类非破坏性 PoC 引擎 + 独立复核 + 证据溯源'],
   ['专业链路', '端口/目录/指纹/发现', '指纹 → 官方漏洞适用性矩阵 → PoC 验证 → 无公开洞则源码审计挖 0day'],
-  ['安全数据集', '无', '5 类内置轻量包（约 60KB），可检索、可导入、可启停']
+  ['安全数据集', '无', '0.7.2 内置 46,024 条（NVD/KEV/EPSS/nuclei 索引/SecLists 裁剪），可检索、导入、启停']
 ]
 
 export default function DatasetsPage() {
@@ -76,8 +76,8 @@ export default function DatasetsPage() {
           <div>
             <h1>安全数据集</h1>
             <p className="page-desc">
-              0.7 新增能力：内置轻量安全知识包，直接支撑指纹识别、CVE 适用性判定与非破坏性 PoC 验证。
-              重数据集不进开源仓库，可按需导入合规轻量文件并在本机检索。
+              0.7.2 万条级轻量安全数据：NVD、CISA KEV/EPSS、nuclei 检测规则索引与 SecLists 裁剪字典，
+              共 46,024 条（约 9MB），直接支撑指纹识别、CVE 优先级排序与非破坏性 PoC 验证。
             </p>
           </div>
           <button className="btn sm ghost" onClick={() => setView('settings')}>执行策略与红线 →</button>
@@ -183,8 +183,8 @@ export default function DatasetsPage() {
         </div>
 
         <div className="ds-note">
-          <strong>数据策略</strong>：主仓仅放代码与轻量精选包；自建/清洗数据集按合规来源单独收编（MIT / Apache / CC-BY / 公共领域，附来源、许可与校验和）；
-          88GB 级重资产外置，由本地按需检索，不进入 Git。导入前自动扫描私钥、API Key 与可执行代码。
+          <strong>数据策略</strong>：主仓仅放代码与 46,024 条结构化轻量索引（约 9MB，由 <code>scripts/build-datasets.mjs</code> 从公开权威源可复现构建，逐文件 SHA-256 见 MANIFEST.json）；
+          只收 MIT / Apache-2.0 / 公共领域源，不含利用载荷与恶意样本；88GB 级重资产外置，不进入 Git。导入前自动扫描私钥、API Key 与可执行代码。
         </div>
       </div>
     </div>
