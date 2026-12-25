@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { DatasetInfo, Settings } from '../../../shared/types'
+import { DEFAULT_PENTEST_POLICY, STRICT_PENTEST_POLICY, type PentestPolicy } from '../../../shared/pentest-policy'
 import { useApp } from '../store'
 import { CheckIcon, FolderIcon } from '../components/Icons'
 
@@ -47,6 +48,12 @@ export default function SettingsPage() {
     void window.aime.appInfo().then(setInfo)
     refreshExtras()
   }, [])
+
+  const pol: PentestPolicy = { ...DEFAULT_PENTEST_POLICY, ...(draft.pentestPolicy ?? {}) }
+  const setPol = (patch: Partial<PentestPolicy>): void => {
+    setDirty(true)
+    setDraft({ ...draft, pentestPolicy: { ...pol, ...patch } })
+  }
 
   const applyPreset = (key: keyof typeof PRESETS): void => {
     const preset = PRESETS[key]
@@ -166,11 +173,66 @@ export default function SettingsPage() {
           </div>
           <div className="hint">
             默认自动放行文件与命令操作，以及用于验证漏洞真实性的非破坏性 PoC；仅「谨慎模式」会逐条确认，只读模式拒绝改动。
-            目标范围校验与下列红线在任何模式下都硬阻断。
           </div>
+        </div>
+
+        <div className="field">
+          <label>测试边界与限制（可配置）</label>
+          <div className="hint" style={{ marginBottom: 10 }}>
+            默认只拦下方 7 类破坏性红线，其余全部放开：自动跟随跳转、主动发现子域名与关联域名、自由探测目标。
+            如需限定目标范围，按需开启对应约束。
+          </div>
+          <div className="chip-list" style={{ marginBottom: 10 }}>
+            <button className={'chip-option' + (!pol.enforceScope ? ' on' : '')} onClick={() => setPol(DEFAULT_PENTEST_POLICY)}>
+              {!pol.enforceScope && <CheckIcon size={12} />}
+              宽松（默认）
+            </button>
+            <button className={'chip-option' + (pol.enforceScope ? ' on' : '')} onClick={() => setPol(STRICT_PENTEST_POLICY)}>
+              {pol.enforceScope && <CheckIcon size={12} />}
+              严格（恢复旧边界）
+            </button>
+          </div>
+
+          {([
+            ['enforceScope', '启用目标边界约束', '开启后仅允许起始目标及其子域，并做 DNS 解析后私有 IP 复检；默认关闭'],
+            ['followRedirects', '自动跟随 3xx 跳转', '跟随重定向到最终落地页继续探测'],
+            ['autoFollowRelated', '主动探测子域名与关联域名', '在 recon 阶段引导 Agent 调用 subdomain_probe / link_discover 扩张资产'],
+            ['allowMutationMethods', '允许 POST / PUT / PATCH 验证请求', '用于表单注入、接口未授权、API 漏洞等非破坏性 PoC'],
+            ['allowDeleteMethod', '允许 DELETE 请求', '可能改变目标数据，默认关闭'],
+            ['allowPrivateCallback', '允许私网 / 回环回显地址', '适用于本地靶标与自建 DNSLog 回显']
+          ] as Array<[keyof PentestPolicy, string, string]>).map(([key, label, desc]) => (
+            <label className="check-row" key={key} style={{ marginBottom: 4 }}>
+              <input type="checkbox" checked={!!pol[key]} onChange={(e) => setPol({ [key]: e.target.checked })} />
+              <span><strong>{label}</strong><span className="sub"> · {desc}</span></span>
+            </label>
+          ))}
+
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
+            <label className="check-row" style={{ flex: 1, minWidth: 140 }}>
+              <span>最大跳转跳数</span>
+              <input className="input" type="number" min={0} max={15} style={{ width: 68 }}
+                value={pol.maxRedirects} onChange={(e) => setPol({ maxRedirects: Number(e.target.value) })} />
+            </label>
+            <label className="check-row" style={{ flex: 1, minWidth: 140 }}>
+              <span>子域字典上限</span>
+              <input className="input" type="number" min={10} max={5000} style={{ width: 78 }}
+                value={pol.subdomainLimit} onChange={(e) => setPol({ subdomainLimit: Number(e.target.value) })} />
+            </label>
+            <label className="check-row" style={{ flex: 1, minWidth: 140 }}>
+              <span>单轮最大步数</span>
+              <input className="input" type="number" min={10} max={120} style={{ width: 68 }}
+                value={pol.maxSteps} onChange={(e) => setPol({ maxSteps: Number(e.target.value) })} />
+            </label>
+            <label className="check-row" style={{ flex: 1, minWidth: 140 }}>
+              <span>最大续轮数</span>
+              <input className="input" type="number" min={1} max={40} style={{ width: 68 }}
+                value={pol.maxTurns} onChange={(e) => setPol({ maxTurns: Number(e.target.value) })} />
+            </label>
+          </div>
+
           {policy && (
-            <div className="hint" style={{ marginTop: 8 }}>
-              <strong>红线（始终拒绝）：</strong>{policy.redLines.join('、')}
+            <div className="hint" style={{ marginTop: 10 }}>
+              <strong>基础红线（唯一始终生效的限制，不可关闭）：</strong>{policy.redLines.join('、')}
             </div>
           )}
         </div>

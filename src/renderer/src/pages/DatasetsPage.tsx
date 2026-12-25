@@ -18,7 +18,8 @@ const VERSION_DIFF = [
   ['执行策略', '逐条审批弹窗，仅只读探针', '默认自动执行；非破坏性 PoC 直接放行；7 类红线硬阻断'],
   ['漏洞验证', '只读探测，不做 PoC', '10 类非破坏性 PoC 引擎 + 独立复核 + 证据溯源'],
   ['专业链路', '端口/目录/指纹/发现', '指纹 → 官方漏洞适用性矩阵 → PoC 验证 → 无公开洞则源码审计挖 0day'],
-  ['安全数据集', '无', '0.7.2 内置 46,024 条（NVD/KEV/EPSS/nuclei 索引/SecLists 裁剪），可检索、导入、启停']
+  ['安全数据集', '无', '0.7.2 内置 46,024 条（NVD/KEV/EPSS/nuclei 索引/SecLists 裁剪），可检索、导入、启停'],
+  ['限制与跟随', 'Scope 硬拦截、不跟跳转、只测起始域', '仅 7 类破坏性红线；默认跟随跳转/子域/关联域，边界约束可在设置中按需开启']
 ]
 
 export default function DatasetsPage() {
@@ -84,10 +85,10 @@ export default function DatasetsPage() {
         </div>
 
         <div className="ds-diff-card">
-          <div className="ds-card-title">0.6.1 → 0.7.1 版本变化对照</div>
+          <div className="ds-card-title">0.6.1 → 0.8.0 版本变化对照</div>
           <table className="ds-diff-table">
             <thead>
-              <tr><th>维度</th><th>0.6.1</th><th>0.7.1（当前）</th></tr>
+              <tr><th>维度</th><th>0.6.1</th><th>0.8.0（当前）</th></tr>
             </thead>
             <tbody>
               {VERSION_DIFF.map(([dim, before, after]) => (

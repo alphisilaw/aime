@@ -1,5 +1,6 @@
 import type { AppData, Assistant, Employee, KnowledgeItem, Skill, Space } from '../shared/types'
 import { securitySkills } from './security-skills'
+import { DEFAULT_PENTEST_POLICY } from '../shared/pentest-policy'
 
 export function uid(prefix = ''): string {
   return prefix + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
@@ -151,6 +152,7 @@ export function defaultData(documentsPath: string): AppData {
       models: DEFAULT_MODELS,
       permission: 'auto',
       autoApproveRecon: true,
+      pentestPolicy: { ...DEFAULT_PENTEST_POLICY },
       theme: 'light',
       userName: '我'
     }

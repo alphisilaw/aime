@@ -170,6 +170,21 @@ const poc = await load(path.join(root, 'poc-engine.ts'))
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://127.0.0.1')
   const q = u.searchParams.get('q') || ''
+  if (u.pathname === '/redirect') {
+    res.writeHead(302, { Location: '/landing', 'Content-Type': 'text/html' })
+    res.end('moved')
+    return
+  }
+  if (u.pathname === '/links') {
+    res.writeHead(200, { 'Content-Type': 'text/html' })
+    res.end('<a href="/admin/login">admin</a><a href="http://api.example.test/v1">api</a><script src="http://cdn.example.test/a.js"></script>')
+    return
+  }
+  if (u.pathname === '/method-echo') {
+    res.writeHead(200, { 'Content-Type': 'text/plain' })
+    res.end('METHOD=' + req.method)
+    return
+  }
   const isVuln = u.pathname === '/vuln'
   if (isVuln && /SLEEP\(2\)/i.test(q)) {
     setTimeout(() => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('slow-response') }, 2100)
@@ -202,12 +217,15 @@ const union = await poc.runPoc('sqli_union_meta', { url: `${base}/vuln?q={poc}` 
 check('sqli_union_meta 读元信息', union.verdict === 'indicated', union.summary)
 const cveRes = await poc.runPoc('cve_probe', { url: base, cve: 'CVE-2021-41773' }, ctx)
 check('cve_probe 非破坏性特征命中', cveRes.verdict === 'indicated', cveRes.summary)
-const blockedScope = await poc.runPoc('xss_marker', { url: 'http://example.com/?q={poc}' }, ctx)
-check('PoC 越界目标被 Scope 拦截', !!blockedScope.blocked)
+const strict = { ...(await load(path.resolve('src/shared/pentest-policy.ts'))).STRICT_PENTEST_POLICY }
+const blockedScope = await poc.runPoc('xss_marker', { url: 'http://example.com/?q={poc}' }, { ...ctx, policy: strict })
+check('严格模式下越界目标被边界拦截', !!blockedScope.blocked)
+const looseScope = await poc.runPoc('xss_marker', { url: 'http://example.com/?q={poc}' }, ctx)
+check('默认宽松模式下不做目标拦截', !looseScope.blocked, looseScope.summary)
 const blockedRed = await poc.runPoc('cmdi_marker', { url: `${base}/vuln?q={poc}`, param: 'q', file: 'webshell.php <?php eval($_POST["x"]);?>' }, ctx)
 check('PoC 参数含 WebShell 被红线拦截', !!blockedRed.blocked)
-const wrongScope = await poc.runPoc('xss_marker', { url: `${base}/vuln?q={poc}` }, { ...ctx, scope: scope(['example.com']) })
-check('私网目标未授权被拒（DNS 复检）', !!wrongScope.blocked, wrongScope.summary)
+const wrongScope = await poc.runPoc('xss_marker', { url: `${base}/vuln?q={poc}` }, { ...ctx, scope: scope(['example.com']), policy: strict })
+check('严格模式下私网目标未授权被拒（DNS 复检）', !!wrongScope.blocked, wrongScope.summary)
 check('PoC 结果格式化含 toolCallId 提示', poc.formatPocResult(xss).includes('[toolCallId]'))
 
 /* ============ 7. 工具层红线执行 ============ */
@@ -219,6 +237,30 @@ const badCmd = await tools.runTool('run_command', { command: 'format C: /q' }, {
 check('破坏性命令在工具层被拦截', badCmd.includes('红线拦截'), badCmd)
 const dsSearch = await tools.runTool('dataset_search', { query: 'Log4Shell' }, { cwd: tmp, readonly: false })
 check('通用 dataset_search 可检索 CVE 索引', dsSearch.includes('CVE-2021-44228'))
+
+/* ============ 8. 0.8.0 可配置边界与主动跟随 ============ */
+console.log('=== 8. 可配置边界与主动跟随 ===')
+const cfg = await load(path.resolve('src/shared/pentest-policy.ts'))
+const pt = await load(path.join(root, 'pentest-tools.ts'))
+const toolCtx = { scope: scope(['127.0.0.1']), runId: run.id, stage: 'recon', policy: cfg.DEFAULT_PENTEST_POLICY }
+
+const follow = await pt.runPentestTool('http_probe', { url: `${base}/redirect` }, toolCtx)
+check('http_probe 默认自动跟随 3xx 跳转', follow.output.includes('跟随重定向') && follow.output.includes('/landing'), follow.output.slice(0, 160))
+
+const post = await pt.runPentestTool('http_probe', { url: `${base}/method-echo`, method: 'POST', body: 'a=1' }, toolCtx)
+check('http_probe 默认允许 POST 非破坏性验证', post.output.includes('METHOD=POST'), post.output.slice(0, 160))
+
+const del = await pt.runPentestTool('http_probe', { url: `${base}/method-echo`, method: 'DELETE' }, toolCtx)
+check('DELETE 默认关闭且可配置', del.output.includes('未开启'), del.output.slice(0, 120))
+
+const links = await pt.runPentestTool('link_discover', { url: `${base}/links` }, toolCtx)
+check('link_discover 抽取同域路径与关联域名', links.output.includes('/admin/login') && links.output.includes('api.example.test'), links.output.slice(0, 200))
+
+const strictProbe = await pt.runPentestTool('http_probe', { url: 'http://example.com/' }, { ...toolCtx, policy: cfg.STRICT_PENTEST_POLICY })
+check('严格模式下目标边界仍可按需开启', strictProbe.output.includes('目标边界拦截'), strictProbe.output.slice(0, 160))
+
+const sub = await pt.runPentestTool('subdomain_probe', { domain: 'invalid-domain-for-probe.local', limit: 10 }, toolCtx)
+check('subdomain_probe 可执行子域发现', sub.output.includes('子域探测 invalid-domain-for-probe.local'), sub.output.slice(0, 120))
 
 server.close()
 fs.rmSync(tmp, { recursive: true, force: true })

@@ -2,6 +2,7 @@ import { app } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { defaultData } from './defaults'
+import { normalizePolicy } from '../shared/pentest-policy'
 import type { AppData } from '../shared/types'
 
 class Store {
@@ -48,12 +49,13 @@ class Store {
           pocRuns: Array.isArray(r.pocRuns) ? r.pocRuns : []
         })),
         // 0.7.0 迁移：审批默认弱化，旧「执行前确认」自动升级为自动放行；
-        // 红线拦截与目标边界护栏始终生效，用户仍可在设置中切回谨慎模式。
+        // 0.8.0：测试边界改为可配置且默认宽松，仅保留破坏性红线；旧用户自动迁移。
         settings: {
           ...base.settings,
           ...(parsed.settings ?? {}),
           permission: parsed.settings?.permission === 'readonly' ? 'readonly' : 'auto',
-          autoApproveRecon: true
+          autoApproveRecon: true,
+          pentestPolicy: normalizePolicy(parsed.settings?.pentestPolicy)
         }
       }
       // 0.7.3 启动恢复：上次异常退出（强杀进程 / 崩溃）时，落盘状态会停在 running，

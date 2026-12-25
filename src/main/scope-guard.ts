@@ -1,14 +1,15 @@
 import dns from 'node:dns'
 import { promisify } from 'node:util'
 import type { PentestScope } from '../shared/types'
+import { DEFAULT_PENTEST_POLICY, type PentestPolicy } from '../shared/pentest-policy'
 
 const resolve4 = promisify(dns.resolve4)
 const resolve6 = promisify(dns.resolve6)
 
 /**
- * Scope 硬护栏：判断目标是否在授权范围内。
- * 原则：宁可拒绝合法目标，绝不放行越界目标。
- * 这是一切网络类工具执行前的强制校验，不依赖模型自觉。
+ * Scope 边界校验（0.8.0 起可配置，默认关闭）：
+ * - 默认宽松模式：不做目标拦截，把限制交给破坏性动作红线（action-policy.ts）。
+ * - 用户开启「目标边界约束」后：仅允许 targets 及其子域名，排除项优先，并做 DNS 解析后 IP 复检。
  */
 
 export interface ScopeCheck {
@@ -66,8 +67,8 @@ function inCidr(ip: string, cidr: string): boolean {
   return ((ipInt & mask) >>> 0) === ((netInt & mask) >>> 0)
 }
 
-/** 单条规则是否匹配 host */
-function ruleMatches(host: string, rule: string): boolean {
+/** 单条规则是否匹配 host。includeSubdomains 为真时，裸域名自动覆盖其子域 */
+function ruleMatches(host: string, rule: string, includeSubdomains = false): boolean {
   const h = normalizeHost(host)
   // CIDR 规则必须先判断：normalizeHost 会把 /24 截掉，不能对它调用
   if (rule.includes('/')) return inCidr(h, rule.trim().toLowerCase())
@@ -78,25 +79,33 @@ function ruleMatches(host: string, rule: string): boolean {
     const suffix = r.slice(2)
     return h === suffix || h.endsWith('.' + suffix)
   }
-  // 目标写成域名、规则写成其 IP 的情况不做 DNS 解析（避免 SSRF），只做字面比较
+  if (includeSubdomains && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(r) && h.endsWith('.' + r)) return true
+  // 目标写成域名、规则写成其 IP 的情况不做 DNS 解析，只做字面比较
   return false
 }
 
-/** 检查目标是否允许。exclusions 优先级最高 */
-export function checkScope(scope: PentestScope, target: string): ScopeCheck {
+/** 检查目标是否允许。exclusions 优先级最高；边界约束关闭时一律放行 */
+export function checkScope(
+  scope: PentestScope,
+  target: string,
+  policy: PentestPolicy = DEFAULT_PENTEST_POLICY
+): ScopeCheck {
+  if (!policy.enforceScope) {
+    return { allowed: true, reason: '目标边界约束未开启（当前为宽松模式，仅破坏性红线生效）' }
+  }
   if (!scope.confirmed) {
-    return { allowed: false, reason: '授权范围未确认：用户尚未在渗透页面勾选「仅测试自有/已授权目标」' }
+    return { allowed: false, reason: '目标边界约束已开启，但授权范围未确认' }
   }
   const host = extractHost(target)
   if (!host) return { allowed: false, reason: `无法从目标解析出主机：${target}` }
 
   for (const ex of scope.exclusions || []) {
-    if (ruleMatches(host, ex)) {
+    if (ruleMatches(host, ex, true)) {
       return { allowed: false, reason: `目标 ${host} 命中排除列表（${ex}）` }
     }
   }
   for (const t of scope.targets || []) {
-    if (ruleMatches(host, t)) {
+    if (ruleMatches(host, t, true)) {
       return { allowed: true, reason: '目标在授权范围内', matched: t }
     }
   }
@@ -154,16 +163,20 @@ export function isPrivateIp(ip: string): boolean {
  *  - 目标是域名：字面通过后解析其 A/AAAA，每个解析结果都必须通过 checkScope；
  *    解析失败（DNS 不可用）时降级为字面结果，不阻断正常测试。
  */
-export async function checkScopeResolved(scope: PentestScope, target: string): Promise<ScopeCheck> {
-  const basic = checkScope(scope, target)
-  if (!basic.allowed) return basic
+export async function checkScopeResolved(
+  scope: PentestScope,
+  target: string,
+  policy: PentestPolicy = DEFAULT_PENTEST_POLICY
+): Promise<ScopeCheck> {
+  const basic = checkScope(scope, target, policy)
+  if (!basic.allowed || !policy.enforceScope) return basic
 
   const host = extractHost(target)
   if (!host) return basic
 
   // IP 字面量：私有/保留地址需显式授权
   if (isIpLiteral(host) && isPrivateIp(host)) {
-    const ipCheck = checkScope(scope, host)
+    const ipCheck = checkScope(scope, host, policy)
     if (!ipCheck.allowed) {
       return {
         allowed: false,
@@ -186,7 +199,7 @@ export async function checkScopeResolved(scope: PentestScope, target: string): P
 
     for (const ip of addresses) {
       if (isPrivateIp(ip)) {
-        const ipCheck = checkScope(scope, ip)
+        const ipCheck = checkScope(scope, ip, policy)
         if (!ipCheck.allowed) {
           return {
             allowed: false,

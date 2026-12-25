@@ -6,11 +6,12 @@ import { checkScopeResolved, extractHost, isIpLiteral, isPrivateIp } from './sco
 import { rawRequest, type RawResponse, type PentestToolContext } from './pentest-tools'
 import { getCveEntry, POC_CATALOG } from './intel'
 import { writePocArtifact } from './action-log'
+import { DEFAULT_PENTEST_POLICY, type PentestPolicy } from '../shared/pentest-policy'
 
 /**
- * 0.7.0 非破坏性 PoC 验证引擎：
+ * 0.8.0 非破坏性 PoC 验证引擎：
  * - 只做漏洞真实性验证，不含病毒木马、WebShell、破坏数据、DoS、横向移动、凭据外带。
- * - 所有目标先过 Scope 深度校验；回显通道禁止指向私网，防 SSRF 打内网。
+ * - 目标边界与私网回显限制由 PentestPolicy 配置（默认关闭，便于本地靶标与自建回显）。
  * - 输出 verdict + 原始请求/响应摘要，供发现库做证据门禁与溯源。
  */
 
@@ -51,7 +52,7 @@ export function injectValue(url: string, param: string, value: string): string {
   return u.toString()
 }
 
-async function validateCallback(callbackUrl: string): Promise<string | null> {
+async function validateCallback(callbackUrl: string, policy: PentestPolicy): Promise<string | null> {
   let parsed: URL
   try {
     parsed = new URL(callbackUrl)
@@ -66,7 +67,9 @@ async function validateCallback(callbackUrl: string): Promise<string | null> {
     try { ips.push(...(await resolve6(host))) } catch { /* ignore */ }
   }
   if (ips.length === 0) return '回显地址无法解析'
-  if (ips.some((ip) => isPrivateIp(ip))) return '回显地址解析到私网/回环地址，已拒绝（防 SSRF 打内网）'
+  if (!policy.allowPrivateCallback && ips.some((ip) => isPrivateIp(ip))) {
+    return '回显地址解析到私网/回环地址，已拒绝（可在设置中开启私网回显）'
+  }
   return null
 }
 
@@ -104,11 +107,12 @@ export async function runPoc(
     return { pocId: id, verdict: 'inconclusive', summary: decision.reason, request: '', response: '', blocked: decision.reason }
   }
 
+  const policy = ctx.policy || DEFAULT_PENTEST_POLICY
   const url = String(args.url ?? '').trim()
   if (!url) return { pocId: id, verdict: 'inconclusive', summary: '缺少 url 参数', request: '', response: '' }
-  const scopeErr = await checkScopeResolved(ctx.scope, url)
+  const scopeErr = await checkScopeResolved(ctx.scope, url, policy)
   if (!scopeErr.allowed) {
-    const msg = `【Scope 拦截】${scopeErr.reason}。PoC 未执行。`
+    const msg = `【目标边界拦截】${scopeErr.reason}。PoC 未执行。`
     return { pocId: id, verdict: 'inconclusive', summary: msg, request: '', response: '', blocked: msg }
   }
   const param = String(args.param ?? '').trim()
@@ -181,7 +185,7 @@ export async function runPoc(
         if (!callback) {
           return { pocId: id, verdict: 'inconclusive', summary: 'SSRF 验证需提供 callbackUrl（你自建的公网回显地址或 DNSLog 域名）。', request: '', response: '' }
         }
-        const err = await validateCallback(callback)
+        const err = await validateCallback(callback, policy)
         if (err) return { pocId: id, verdict: 'inconclusive', summary: err, request: '', response: '', blocked: err }
         const { request, res } = await req(injectValue(url, param, encode(callback)))
         return {
@@ -234,8 +238,8 @@ export async function runPoc(
         }
         const probePath = String(args.probePath ?? entry.probePath ?? '/')
         const target = new URL(probePath, url).toString()
-        const chk = await checkScopeResolved(ctx.scope, target)
-        if (!chk.allowed) return { pocId: id, verdict: 'inconclusive', summary: `【Scope 拦截】${chk.reason}`, request: '', response: '', blocked: chk.reason }
+        const chk = await checkScopeResolved(ctx.scope, target, policy)
+        if (!chk.allowed) return { pocId: id, verdict: 'inconclusive', summary: `【目标边界拦截】${chk.reason}`, request: '', response: '', blocked: chk.reason }
         const { request, res } = await req(target)
         const featureHit = entry.probeFeature ? new RegExp(entry.probeFeature, 'i').test(res.body + ' ' + JSON.stringify(res.headers)) : false
         return {

@@ -55,7 +55,7 @@ export interface Task {
 
 /* ============ 渗透测试子系统 ============ */
 
-/** 授权范围：工具执行层的硬护栏，越界一律拒绝 */
+/** 起始目标与授权记录：仅在用户开启「目标边界约束」时作为执行层硬护栏 */
 export interface PentestScope {
   /** 允许的目标：域名、IP、CIDR、URL，支持通配符（*.example.com） */
   targets: string[]
@@ -317,6 +317,8 @@ export interface Settings {
   permission: 'default' | 'auto' | 'readonly'
   /** 执行前确认模式下，自动放行只读信息收集类命令（风险分级见 shared/risk.ts） */
   autoApproveRecon?: boolean
+  /** 0.8.0 可配置测试边界（默认宽松，仅保留破坏性红线） */
+  pentestPolicy?: import('./pentest-policy').PentestPolicy
   theme: 'light' | 'dark'
   userName: string
 }

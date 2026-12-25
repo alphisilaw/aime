@@ -299,6 +299,8 @@ export interface ToolContext {
   signal?: AbortSignal
   /** 所属任务 ID，用于按任务清理子进程 */
   taskId?: string
+  /** 0.8.0 可配置测试边界，仅 enforceScope=true 时启用命令目标校验 */
+  policy?: import('../shared/pentest-policy').PentestPolicy
 }
 
 export async function runTool(name: string, args: Record<string, any>, ctx: ToolContext): Promise<string> {
@@ -349,12 +351,12 @@ export async function runTool(name: string, args: Record<string, any>, ctx: Tool
       if (ctx.readonly) return '当前是只读模式，禁止执行命令。'
       const decision = classifyAction(command)
       if (!decision.allowed) return decision.reason
-      // 渗透模式硬护栏：命令里出现的目标必须全部在授权范围内
-      if (ctx.scope) {
+      // 仅当用户主动开启「目标边界约束」时，才校验命令中出现的目标
+      if (ctx.scope && ctx.policy?.enforceScope) {
         const targets = command.match(/https?:\/\/[^\s"'>]+|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-z0-9-]+\.)+[a-z]{2,}/gi) || []
         for (const target of targets) {
-          const check = checkScope(ctx.scope, target)
-          if (!check.allowed) return `【Scope 拦截】命令中的目标 ${target} 越界：${check.reason}。该命令未执行。`
+          const check = checkScope(ctx.scope, target, ctx.policy)
+          if (!check.allowed) return `【目标边界拦截】命令中的目标 ${target} 越界：${check.reason}。该命令未执行。`
         }
       }
       const workdir = args.cwd && fs.existsSync(args.cwd) ? args.cwd : ctx.cwd

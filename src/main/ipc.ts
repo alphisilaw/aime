@@ -14,6 +14,7 @@ import * as findings from './finding-store'
 import { listDatasets, importDatasetFile, setDatasetEnabled, removeDataset, searchIntel } from './intel'
 import { listArtifacts, cleanupArtifacts } from './action-log'
 import { RED_LINE_LABEL } from '../shared/action-policy'
+import { normalizePolicy } from '../shared/pentest-policy'
 
 let engine: Engine | null = null
 
@@ -260,13 +261,15 @@ export function registerIpc(): void {
       scope,
       reportDir: store.data.spaces[0]?.path || app.getPath('documents')
     })
+    // 0.8.0：默认直接进 recon，不再卡在授权核对阶段
+    findings.setStage(run.id, 'recon')
     task.pentestRunId = run.id
     store.save()
     broadcastState()
-    // 首条指令：让模型从 scope 阶段开始，核对授权后推进
+    // 首条指令：主动扩张资产、跟随跳转与子域，不做 scope_check 前置校验
     void engine.run(
       task.id,
-      `开始一次授权渗透测试。授权范围已录入发现库，请先核对目标与排除项，用 scope_check 逐个验证后推进工作流。目标：${scope.targets.join('、')}`
+      `开始一次渗透测试，起始目标：${scope.targets.join('、')}。从侦察开始：先用 subdomain_probe 发现子域、link_discover 抽取页面链接与关联域名，再逐个用 http_probe / tech_fingerprint / port_probe / dir_probe 主动跟随探测，遇到跳转和线索继续深入，不要停留在首页，也不要先做 scope_check。`
     )
     return { ok: true, taskId: task.id, runId: run.id }
   })
@@ -324,7 +327,7 @@ export function registerIpc(): void {
   ipcMain.handle('policy:info', () => ({
     defaultMode: 'auto',
     redLines: Object.values(RED_LINE_LABEL),
-    note: '非破坏性 PoC 自动放行；目标边界与红线硬阻断始终生效。'
+    note: '仅 7 类破坏性动作始终硬阻断；目标边界、跳转跟随、子域探测、请求方法与私网回显均可在「测试边界与限制」中按需配置。'
   }))
 
   /** 0.7.0 轻量数据集管理 */
@@ -595,8 +598,12 @@ export function registerIpc(): void {
   })
 
   ipcMain.handle('settings:save', (_e, settings: Settings) => {
-    store.data.settings = { ...store.data.settings, ...settings }
-    store.save()
+    store.data.settings = {
+      ...store.data.settings,
+      ...settings,
+      pentestPolicy: normalizePolicy(settings.pentestPolicy ?? store.data.settings.pentestPolicy)
+    }
+    store.flush()
     broadcastState()
     return store.data.settings
   })

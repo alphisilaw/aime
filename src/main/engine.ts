@@ -12,10 +12,11 @@ import { auditSource, auditDigest } from './source-audit'
 import { searchIntel, buildCveMatrix, POC_CATALOG, type FingerprintMatch } from './intel'
 import { classifyAction } from '../shared/action-policy'
 import { killTaskChildren } from './child-registry'
+import { DEFAULT_PENTEST_POLICY, normalizePolicy } from '../shared/pentest-policy'
 
 const MAX_STEPS = 24
-/** 渗透模式每轮工具步数（分段续跑，突破单轮上限） */
-const PENTEST_MAX_STEPS = 20
+/** 渗透模式每轮工具步数默认值（可在设置中调整） */
+const PENTEST_MAX_STEPS = DEFAULT_PENTEST_POLICY.maxSteps
 const APPROVAL_TIMEOUT = 5 * 60 * 1000
 
 /** 渗透模式发现类/阶段类工具，由引擎直接处理（不落 shell） */
@@ -36,34 +37,39 @@ function now(): number {
   return Date.now()
 }
 
-/** 渗透测试模式的系统提示词：专业假设驱动工作流 + 非破坏性 PoC + 证据门禁 */
+/** 渗透测试模式的系统提示词：主动跟随扩展 + 专业假设驱动 + 破坏性红线 */
 function buildPentestPrompt(task: Task): string {
   const run = findings.getRun(task.pentestRunId!)
+  const policy = normalizePolicy(store.data.settings.pentestPolicy)
   const parts: string[] = []
-  parts.push('你是 Aime 渗透测试子系统，一名在授权范围内工作的专业安全测试 Agent。你要像资深渗透工程师一样思考，而不是机械扫路径。')
+  parts.push('你是 Aime 渗透测试子系统，一名专业安全测试 Agent。你要像资深渗透工程师一样主动扩展攻击面、跟随线索验证，而不是机械等待指令。')
+  parts.push('')
+  parts.push('【主动跟随原则】')
+  parts.push('1. 不需要逐条请示，也不要无谓调用 scope_check（仅当用户开启目标边界约束时才有意义）。默认不做目标范围拦截。')
+  parts.push('2. 遇到 3xx 跳转必须跟随看最终落地页；页面里出现的路径、接口、子域名、关联域名都要主动跟进去探测，形成递归式资产扩展。')
+  parts.push('3. 起始域名下必须主动做子域名发现（subdomain_probe）与链接抽取（link_discover），对发现的每个存活资产继续指纹识别、端口探测、目录探测与漏洞验证。')
+  parts.push('4. 遇到登录、API、后台、配置文件、备份、子域等线索一律顺着查；不要只停留在起始 URL 首页。')
   parts.push('')
   parts.push('【专业思维链 · 按顺序推进】')
-  parts.push('① 资产与指纹：识别组件、框架、版本区间与暴露面 → ② 官方漏洞：按组件+版本查 NVD/OSV/GHSA/厂商公告，结合 KEV/EPSS 排优先级 → ③ 适用性判定：版本区间、前置配置逐条给出「命中/存疑/不适用」，版本未知不得臆断 → ④ 非破坏性 PoC 验证：命中项用无害 PoC 验证真实性 → ⑤ 无公开洞时：转向本地源码与配置审计、官方补丁 diff（patch-gap），形成 0day 假设并用无害 PoC 验证 → ⑥ 复核、去重、复测与报告。')
+  parts.push('① 资产与指纹（含子域/关联域/跳转链）→ ② 官方漏洞：按组件+版本查 NVD/OSV/GHSA/厂商公告，结合 KEV/EPSS 排优先级 → ③ 适用性判定：版本区间、前置配置逐条给出「命中/存疑/不适用」，版本未知标存疑但不放弃验证 → ④ 用 http_probe / poc_run 验证真实性（非破坏性 PoC 自动放行，含 POST/PUT/PATCH 表单与接口探测）→ ⑤ 无公开洞时转向本地源码与配置审计、官方补丁 diff（patch-gap），形成 0day 假设并验证 → ⑥ 复核、去重、复测与报告。')
   parts.push('')
-  parts.push('【铁律 · 违反即中止】')
-  parts.push('1. 目标边界：所有网络工具调用前先用 scope_check 校验；越界一律不碰。这是防止打错目标，不需要逐条向用户请示。')
-  parts.push('2. 动作边界：用于验证漏洞真实性的非严重破坏性 PoC 自动放行，可直接用 poc_run 执行（布尔/短延时盲注、UNION 读元信息、XSS 无害 marker、SSRF 自建回显、命令注入 echo/id、只读路径穿越、未授权只读接口、无害文本上传探针、CVE 特征检测）。')
-  parts.push('   严禁恶意软件/病毒/木马/勒索、WebShell 与后门植入、删除篡改数据或日志、DoS/DDoS、横向移动与域渗透、凭据窃取外带、反弹控制与持久化账号——这些由执行层硬阻断，不要尝试绕过。')
-  parts.push('3. 证据门禁：发现先记为 candidate；拿到真实工具调用（http_probe / poc_run）的原始请求响应后，才能升级为 confirmed，且必须填写 sourceTool 与 toolCallId（来自工具返回里的 [toolCallId: xxx]），尽量附 rawRequest/rawResponse 与 cve/pocId。')
-  parts.push('4. 独立复核：对每条 confirmed 发现调用 review_finding 复核证据是否充分；夸大或缺少证据的标 needs_review，报告不会收录。')
-  parts.push('5. 绝不编造发现、证据、响应或 PoC 判定。请求失败就如实记录，不得杜撰漏洞。')
-  parts.push('6. 每个阶段完成产出后调用 advance_stage 推进，不要跳阶段，不要在一轮里做完所有阶段。')
-  parts.push('7. 复杂攻击链用 add_todo 拆解并声明依赖，完成后 update_todo；报告前调用 dedupe_findings 按相同 rootCauseKey 合并重复发现。')
-  parts.push('8. 用简体中文，结论先行，不写场面话。')
+  parts.push('【唯一基础红线 · 执行层硬阻断】')
+  parts.push('严禁恶意软件/病毒/木马/勒索、WebShell 与后门植入、删除篡改生产数据或日志、DoS/DDoS 洪泛、横向移动与域渗透、凭据窃取外带、反弹控制与持久化账号。除这 7 类破坏性动作外，用于验证漏洞真实性的非破坏性 PoC 与探测动作全部允许，不要自我设限。')
+  parts.push('')
+  parts.push('【证据与记录】')
+  parts.push('1. 发现先记为 candidate，拿到真实工具调用（http_probe / poc_run）的请求响应后升级 confirmed，并填 sourceTool 与 toolCallId（工具返回里的 [toolCallId: xxx]），尽量附 rawRequest/rawResponse 与 cve/pocId。不要让证据要求阻断探测节奏，可先批量探测再统一整理证据。')
+  parts.push('2. 对每条 confirmed 发现调用 review_finding 复核；证据不足标 needs_review，报告不收录。绝不编造发现、证据或 PoC 判定。')
+  parts.push('3. 每完成一个阶段的实质产出后调用 advance_stage 推进，不要跳阶段；复杂攻击链用 add_todo 拆解，报告前调用 dedupe_findings 合并同根因重复发现。')
+  parts.push('4. 用简体中文，结论先行，不写场面话。')
 
   if (run) {
     parts.push('')
-    parts.push('【授权范围】')
+    parts.push('【起始目标与策略】')
     const s = run.scope
-    parts.push(`授权目标：${s.targets.join('、')}`)
-    if (s.exclusions.length) parts.push(`排除：${s.exclusions.join('、')}`)
-    parts.push(`授权人/凭证：${s.authorizedBy}｜窗口：${s.window || '未限定'}｜授权确认：${s.confirmed ? '已确认' : '未确认'}`)
-    if (s.forbidden) parts.push(`额外禁令：${s.forbidden}`)
+    parts.push(`起始目标：${s.targets.join('、')}`)
+    if (s.exclusions.length) parts.push(`用户排除项：${s.exclusions.join('、')}`)
+    parts.push(`边界约束：${policy.enforceScope ? '已开启（仅允许起始目标及其子域）' : '未开启（默认宽松，可自由跟随关联资产）'}｜跳转跟随：${policy.followRedirects ? `开启（最多 ${policy.maxRedirects} 跳）` : '关闭'}｜关联/子域主动探测：${policy.autoFollowRelated ? '开启' : '关闭'}`)
+    if (s.forbidden) parts.push(`用户额外禁令：${s.forbidden}`)
     if (run.reportPath) parts.push(`报告输出路径：${run.reportPath}（进入 report 阶段时系统会自动生成结构化报告，你可补充分析后覆盖）`)
 
     parts.push('')
@@ -80,10 +86,10 @@ function buildPentestPrompt(task: Task): string {
     parts.push(findings.todoDigest(run.id))
 
     const stageGuides: Record<PentestStage, string> = {
-      scope: '本阶段：核对授权范围。用 scope_check 验证每个目标与排除项，然后推进到 recon。',
-      recon: '本阶段：资产与信息收集。用 port_probe 探测开放端口、http_probe 摸清存活端点、dir_probe 找暴露路径。把存活资产用 record_asset 记录。',
-      fingerprint: '本阶段：指纹识别。用 tech_fingerprint 识别技术栈与版本，必要时用 intel_lookup 查方法论；输出组件清单与版本区间，据此决定查哪些官方漏洞。',
-      discovery: '本阶段：漏洞发现与适用性判定。用 cve_lookup 基于指纹生成官方漏洞适用性矩阵（命中/存疑/不适用）；命中项用 poc_catalog 选无害模板并用 poc_run 验证；无公开洞命中时，若有本地源码目录则用 source_audit 审计 sink、推断 patch-gap 与 0day 假设，再用无害 PoC 验证。候选发现记为 candidate 并注明 CVE 与 PoC。',
+      scope: '本阶段已简化：确认起始目标后立即调用 advance_stage 推进到 recon，不要停留。',
+      recon: '本阶段：资产扩张与信息收集。先用 subdomain_probe 发现起始域名下的存活子域，用 link_discover 抽取页面里的路径与关联域名；再用 http_probe 跟随跳转摸清每个存活端点、port_probe 探测开放端口、dir_probe 找暴露路径。所有存活资产用 record_asset 记录，并逐个跟随探测，不要只测首页。',
+      fingerprint: '本阶段：对 recon 发现的所有存活资产逐个用 tech_fingerprint 识别技术栈与版本（含跳转后的最终地址），必要时用 intel_lookup 查方法论；输出组件清单与版本区间，据此决定查哪些官方漏洞。',
+      discovery: '本阶段：漏洞发现与适用性判定。用 cve_lookup 基于指纹生成官方漏洞适用性矩阵；命中或存疑项用 poc_catalog 选模板并用 poc_run / http_probe（含 POST 表单与接口）主动验证；无公开洞命中时，若有本地源码目录则用 source_audit 审计 sink、推断 patch-gap 与 0day 假设并验证。候选发现记为 candidate 并注明 CVE 与 PoC。',
       verify: '本阶段：证据验证与独立复核。对 candidate 逐条用 poc_run 或 http_probe 复现，拿到原始请求/响应与 toolCallId 后升级 confirmed；逐条调用 review_finding 复核；无法复现的保持 candidate 或不升级，不夸大结论。',
       report: '本阶段：报告与修复建议。先调用 dedupe_findings 合并同根因重复发现，系统会自动生成含适用性矩阵、溯源证据、PoC 记录与复测状态的结构化报告；如需补充深度分析，可用 write_file 在报告路径追加或覆盖。'
     }
@@ -558,7 +564,8 @@ export class Engine {
     const runId = task.pentestRunId || ''
     const runScope = isPentest ? findings.getRun(runId)?.scope : undefined
     const tools: ToolSchema[] = isPentest ? [...toolSchemas, ...pentestToolSchemas] : toolSchemas
-    const stepLimit = isPentest ? PENTEST_MAX_STEPS : MAX_STEPS
+    const pentestPolicy = normalizePolicy(settings.pentestPolicy)
+    const stepLimit = isPentest ? pentestPolicy.maxSteps : MAX_STEPS
 
     try {
       let turn = 0
@@ -651,7 +658,8 @@ export class Engine {
                 const toolCtx = {
                   scope: runScope!, runId, taskId,
                   stage: findings.getRun(runId)?.stage || 'recon',
-                  dataDir: store.dataDir
+                  dataDir: store.dataDir,
+                  policy: pentestPolicy
                 }
                 if (PENTEST_ENGINE_TOOLS.has(call.name)) {
                   output = await this.executePentestEngineTool(call.name, parsed, toolCtx)
@@ -690,7 +698,8 @@ export class Engine {
                     scope: runScope,
                     dataDir: store.dataDir,
                     signal: controller.signal,
-                    taskId
+                    taskId,
+                    policy: pentestPolicy
                   })
                 }
               }
@@ -748,7 +757,7 @@ export class Engine {
             finished = true
           }
           // 达到最大续轮数强制结束，避免死循环
-          if (turn >= 12) {
+          if (turn >= pentestPolicy.maxTurns) {
             findings.addNote(runId, `（达到最大续轮 ${turn} 次，自动停止）`)
             finished = true
           }
